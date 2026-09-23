@@ -46,6 +46,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--with-frontend", action="store_true")
     ap.add_argument("--skip-skills", action="store_true")
+    ap.add_argument("--rebuild-manifest", action="store_true",
+                    help="re-baseline the CommonCare integrity manifest "
+                         "(WARNING: hides tampering)")
     args = ap.parse_args()
 
     if not checklist():
@@ -62,9 +65,29 @@ def main() -> int:
     subprocess.run([str(py), "-m", "pip", "install", "-q",
                     "-r", str(req), "pytest"], check=True)
 
-    m = integrity.build_manifest()
-    print(f"Integrity manifest: {m['file_count']} files -> "
-          f"{integrity.MANIFEST_PATH.name}")
+    if args.rebuild_manifest:
+        print("WARNING: rebuilding the integrity manifest re-baselines the "
+              "example copy — any tampering becomes the new baseline.")
+        m = integrity.build_manifest()
+        print(f"Integrity manifest rebuilt: {m['file_count']} files -> "
+              f"{integrity.MANIFEST_PATH.name}")
+    elif integrity.MANIFEST_PATH.is_file():
+        ok, changed, added, missing = integrity.verify()
+        if ok:
+            print("Integrity manifest: verified OK "
+                  f"({integrity.MANIFEST_PATH.name})")
+        else:
+            print("Integrity check FAILED — CommonCare drifted:")
+            for lbl, lst in (("changed", changed), ("added", added),
+                             ("missing", missing)):
+                for x in lst:
+                    print(f"  {lbl}: {x}")
+            print("  Restore with: git checkout -- example/CommonCare "
+                  "(or install.py --rebuild-manifest to re-baseline)")
+    else:
+        m = integrity.build_manifest()
+        print(f"Integrity manifest built: {m['file_count']} files -> "
+              f"{integrity.MANIFEST_PATH.name}")
 
     if args.with_frontend:
         if shutil.which("npm"):

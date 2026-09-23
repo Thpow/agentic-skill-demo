@@ -25,17 +25,22 @@ def _iter_files(root: Path):
             yield p.relative_to(root).as_posix(), p
 
 
+ALGORITHM = "sha256-lf-normalized"
+
+
 def _hash(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    """sha256 of file bytes; text files are hashed with CRLF normalized to
+    LF so checkouts under different core.autocrlf settings still verify."""
+    data = p.read_bytes()
+    if b"\x00" not in data[:8192]:  # text file
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def build_manifest() -> dict:
     files = {rel: _hash(p) for rel, p in _iter_files(EXAMPLE_DIR)}
     data = {
+        "algorithm": ALGORITHM,
         "file_count": len(files),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "files": dict(sorted(files.items())),
@@ -48,7 +53,12 @@ def verify() -> tuple[bool, list, list, list]:
     """-> (ok, changed, added, missing)"""
     if not MANIFEST_PATH.is_file():
         return False, [], [], ["<manifest missing — run install.py>"]
-    want = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["files"]
+    doc = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    if doc.get("algorithm") != ALGORITHM:
+        return False, [], [], [
+            f"<manifest algorithm {doc.get('algorithm')!r} != {ALGORITHM!r} "
+            "— rebuild with install.py --rebuild-manifest>"]
+    want = doc["files"]
     have = {rel: _hash(p) for rel, p in _iter_files(EXAMPLE_DIR)}
     changed = sorted(k for k in want if k in have and want[k] != have[k])
     added = sorted(k for k in have if k not in want)

@@ -29,6 +29,27 @@ class TestIntegrity(unittest.TestCase):
                 self.assertEqual(added, ["c.py"])
                 self.assertEqual(missing, ["sub/b.py"])
 
+    def test_crlf_portable(self):
+        """LF-hashed tree still verifies after files are rewritten as CRLF."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "CommonCare"
+            root.mkdir()
+            (root / "a.py").write_bytes(b"x = 1\ny = 2\n")
+            (root / "bin.dat").write_bytes(b"\x00\x01\xff\xfe\x00")
+            manifest = Path(td) / "CommonCare.manifest.json"
+            with patch.object(integrity, "EXAMPLE_DIR", root), \
+                 patch.object(integrity, "MANIFEST_PATH", manifest):
+                integrity.build_manifest()
+                # rewrite text file with CRLF endings (autocrlf=true checkout)
+                (root / "a.py").write_bytes(b"x = 1\r\ny = 2\r\n")
+                ok, changed, added, missing = integrity.verify()
+                self.assertTrue(ok, f"{changed} {added} {missing}")
+                # a real content change still fails
+                (root / "a.py").write_bytes(b"x = 1\r\ny = 3\r\n")
+                ok, changed, *_ = integrity.verify()
+                self.assertFalse(ok)
+                self.assertEqual(changed, ["a.py"])
+
     def test_missing_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(integrity, "EXAMPLE_DIR", Path(td)), \
