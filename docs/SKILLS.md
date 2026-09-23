@@ -1,0 +1,66 @@
+# Skill selection: what is installed, why, and what was deliberately left out
+
+The skilled arm of every run gets a curated set of skills copied flat into
+`<workspace>/.agents/skills/<name>/SKILL.md`. That location was chosen on
+purpose: it is scanned by **both** the Devin CLI/IDE and **VS Code GitHub
+Copilot** (`.github/skills`, `.claude/skills`, `.agents/skills`), so the same
+workspace can be opened in either tool with zero duplication and no
+tool-specific config. Each skill's frontmatter `name` is forced to equal its
+directory name because Copilot refuses to load a skill otherwise.
+
+The vendored copies live in `skills/<source>/<skill>/` (see
+`skills/MANIFEST.json` for upstream repo, commit sha and description). They are
+refreshed by `python install.py` / `demo.skills.fetch_all()`.
+
+## The five requested sources, and how they interact
+
+| Source | What it changes | Verdict |
+|---|---|---|
+| **caveman** (`caveman`) | *Prose* volume: terse replies, code/paths kept byte-exact. | Keep. On its own it does not shrink code (ponytail's benchmark shows +7% tokens in agentic runs), but paired with a code-minimalism skill it removes the "explain everything" tax on every turn. |
+| **ponytail** (`ponytail`, `ponytail-review`) | *Code* volume: YAGNI, stdlib first, shortest diff that works. | Keep. Best independently measured effect (−54% LOC, −20% cost on a FastAPI+React repo). Complementary to caveman: say less / write less. |
+| **karpathy-guidelines** | Think before coding, surgical changes, no touching orthogonal code, verify. | Keep. This is the "don't wreck the rest of the repo" layer that matters most on CommonCare, where a feature spans models → schemas → routes → React → tests. Overlaps ponytail's simplicity rule without contradicting it. |
+| **superpowers** | A full development methodology (brainstorm → plan → TDD → subagent dispatch → review). | **Partial.** `brainstorming`, `writing-plans`, `executing-plans`, `subagent-driven-development` are interactive (they ask the user questions, which stalls a headless ACP run), verbose (plan files inflate the diff and tokens), and lean on Claude-Code-specific hooks/subagents. The Lean profile keeps only `systematic-debugging` and `verification-before-completion`. The Full profile installs the rest so the "kitchen sink" cost can be demonstrated. |
+| **addyosmani/agent-skills** | 25 workflow skills. | **Partial.** Lean keeps `code-simplification`, `incremental-implementation`, `test-driven-development` (brownfield) and `frontend-ui-engineering` (greenfield). Skipped: `interview-me`, `idea-refine` (interactive), `context-engineering`, `spec-driven-development` (duplicative with planning-with-files / karpathy). Its `test-driven-development` wins over superpowers' copy of the same name because it does not require the superpowers bootstrap skill. |
+
+### Conflicts checked
+
+* caveman vs. superpowers: superpowers' `using-superpowers` bootstrap wants
+  long structured output; caveman wants terse output. Only one can win per
+  turn, so they are never in the same *Lean* profile. Full profile includes
+  both intentionally so the conflict cost is visible.
+* Two `test-driven-development` skills (superpowers, addyosmani) collide on
+  name. The installer keeps the first in profile order (addyosmani) and logs
+  the collision; both are never installed together.
+* No skill here ships hooks or MCP servers that Devin or Copilot would try to
+  execute — they are pure `SKILL.md` prompts. Third-party scripts inside the
+  repos are not copied.
+
+## Must-have additions (not in the original list)
+
+| Skill | Why it is a "knock your socks off" addition |
+|---|---|
+| **anthropics/skills → `frontend-design`** | Official Anthropic skill for non-generic visual direction (typography, palette, motion). The single biggest lift for the greenfield canvas mode, where the *look* is the result. |
+| **anthropics/skills → `algorithmic-art`** | p5.js/canvas particle systems, flow fields, seeded randomness — literally the "waterfall / aurora / rain on canvas" prompt space. |
+| **OthmanAdi/planning-with-files** | Manus-style `task_plan.md` / `notes.md` for multi-step brownfield changes. Cheaper than superpowers' planning and non-interactive. Plan files are excluded from the diff stats so they never inflate "lines changed". |
+
+## Profiles
+
+| Mode | Lean (recommended for demos) | Full |
+|---|---|---|
+| brownfield (CommonCare) | caveman, ponytail, ponytail-review, karpathy-guidelines, systematic-debugging, verification-before-completion, code-simplification, incremental-implementation, test-driven-development (addyosmani), planning-with-files | every vendored skill except `anthropic/*` |
+| greenfield (canvas) | caveman, ponytail, karpathy-guidelines, frontend-design, algorithmic-art, frontend-ui-engineering | every vendored skill |
+
+## How to read the numbers honestly
+
+* Skills **cost input tokens**: the skilled arm reads each relevant `SKILL.md`
+  before working (visible as `read` tool calls in the live transcript and as
+  the "skills consulted" metric). Expect input tokens to go *up*.
+* Skills **save output tokens, code volume, and prose**: watch output tokens,
+  lines/chars changed, message words, and the size of `index.html`.
+* On brownfield tasks the interesting numbers are `tests passed/failed`,
+  `files changed` (did it touch orthogonal code?) and `new test functions`.
+* Both arms run the same model (`glm`) at the same moment against identical
+  fresh copies of the target, so the only variable is the skills.
+* Global skills in `%APPDATA%\devin\skills`, `~/.agents/skills`,
+  `~/.config/devin/skills` leak into **both** arms. The UI warns when any are
+  present; remove them for a clean comparison.

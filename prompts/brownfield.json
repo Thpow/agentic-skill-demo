@@ -1,0 +1,22 @@
+[
+  {
+    "id": "appointment-cancellation",
+    "title": "Appointment cancellation",
+    "prompt": "Add appointment cancellation to this Flask + React app. Backend: add a `cancellation_reason` (string, nullable) field and a `cancelled` status to the Appointment model, and a `POST /api/appointments/<id>/cancel` endpoint accepting a JSON body with `reason`. A patient may cancel only their own appointments; staff may cancel any appointment. Cancelling an already-cancelled or completed appointment should return a sensible 4xx error. Frontend: add a Cancel button with a reason prompt to the appointment lists in PatientDashboard.jsx and StaffDashboard.jsx. Add pytest tests for the endpoint covering patient-cancels-own, patient-cannot-cancel-others, staff-cancels-any, and invalid transitions. Run the backend tests with `python -m pytest tests -q` and make sure they pass. Do not ask questions; make reasonable decisions and finish. Do not start any servers or Docker; running the test suite is sufficient."
+  },
+  {
+    "id": "biomarker-export",
+    "title": "Biomarker CSV export",
+    "prompt": "Add a biomarker CSV export to this Flask + React app. Backend: add `GET /api/biomarkers/export.csv` (authenticated) that returns a text/csv download. Patients get only their own readings; staff can pass a `patient_id` query param to export that patient's readings (and get a 400 without it). Include columns: date, biomarker_type, value, unit, appointment_id. Add pytest tests for the endpoint covering auth required, patient sees only own data, and staff per-patient export. Frontend: add an \"Export CSV\" button next to the biomarker chart on PatientDashboard.jsx that downloads the file. Run the backend tests with `python -m pytest tests -q` and make sure they pass. Do not ask questions; make reasonable decisions and finish. Do not start any servers or Docker; running the test suite is sufficient."
+  },
+  {
+    "id": "rate-limit-login",
+    "title": "Rate-limit login",
+    "prompt": "Add per-email login attempt throttling to this Flask + React app. Backend: in `/api/auth/login`, track failed attempts per email address in an in-memory structure; after 5 failures within a rolling 15-minute window, return HTTP 429 with a JSON error and a `retry_after` hint. Successful login resets the counter for that email. Add pytest tests covering: under-limit failures still return 401, the 6th failure returns 429, and a different email is unaffected. Frontend: in Login.jsx, display the 429 message to the user instead of a generic error. Run the backend tests with `python -m pytest tests -q` and make sure they pass. Do not ask questions; make reasonable decisions and finish. Do not start any servers or Docker; running the test suite is sufficient."
+  },
+  {
+    "id": "fix-medical-history-access",
+    "title": "Fix + test: medical history access control",
+    "prompt": "Find and fix the access-control bug in medical history editing: in backend/app/api_history.py, the PUT and DELETE handlers on /api/medical-history/<record_id> allow ANY staff member to edit or delete records belonging to patients who are not assigned to them. Determine how patient-staff assignment is modeled in this codebase (see models and the staff/patients endpoints) and enforce it: staff may only modify history records of patients assigned to them (admins, if such a role exists, may modify any). Keep the patient-facing read rules unchanged. Add regression tests in tests/ proving unassigned staff get 403 while assigned staff succeed. Run the backend tests with `python -m pytest tests -q` and make sure they pass. Do not ask questions; make reasonable decisions and finish. Do not start any servers or Docker; running the test suite is sufficient."
+  }
+]

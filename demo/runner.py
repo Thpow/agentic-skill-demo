@@ -1,0 +1,348 @@
+"""Run orchestration: two parallel ACP arms (baseline / skilled) per run."""
+import functools
+import json
+import os
+import secrets
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+from . import integrity, metrics, skills, workspace
+from .acp_client import AcpClient
+from .auth import extract_api_key
+from .devin_cli import find_devin_exe
+from .paths import RUNS_DIR
+
+ARM_TIMEOUT = 30 * 60          # per-arm prompt timeout (s)
+FOLLOWUP_TIMEOUT = 120         # /session-stats follow-up
+
+_RUNS: dict[str, "Run"] = {}
+_LOCK = threading.Lock()
+
+
+def _new_run_id() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+class ArmState(dict):
+    def __init__(self):
+        super().__init__(status="pending", workspace=None, session_id=None,
+                         started_at=None, finished_at=None, error=None,
+                         stop_reason=None, metrics=None, skills_installed=[])
+        self.live = {"elapsed": 0.0, "tool_calls": 0, "files_touched": set(),
+                     "tokens": {}, "first_tool_at": None, "first_edit_at": None}
+
+
+class Run:
+    def __init__(self, run_id: str, mode: str, profile: str,
+                 prompt: str, model: str):
+        self.id = run_id
+        self.dir = RUNS_DIR / run_id
+        self.data = {
+            "id": run_id,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "mode": mode, "profile": profile, "prompt": prompt,
+            "model": model, "status": "preparing",
+            "arms": {"baseline": ArmState(), "skilled": ArmState()},
+        }
+        self.events: list[dict] = []          # for SSE replay
+        self.cond = threading.Condition()     # SSE live tail
+        self.clients: dict[str, AcpClient] = {}
+        self.threads: list[threading.Thread] = []
+        self.cancelled = False
+
+    # -- persistence -----------------------------------------------------
+    def save(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        body = json.dumps(self.data, indent=2, default=str)
+        with _LOCK:
+            tmp = self.dir / f"run.json.{threading.get_ident()}.tmp"
+            tmp.write_text(body, encoding="utf-8")
+            os.replace(tmp, self.dir / "run.json")
+
+    def artifacts_dir(self, arm: str) -> Path:
+        """Telemetry lives OUTSIDE the agent workspace."""
+        d = self.dir / f"{arm}-artifacts"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def emit(self, arm: str, msg: dict):
+        e = {"t": time.time(), "arm": arm, "msg": msg}
+        with self.cond:
+            self.events.append(e)
+            self.cond.notify_all()
+        try:
+            f = self.artifacts_dir(arm) / "events.jsonl"
+            with f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"t": e["t"], "msg": msg}) + "\n")
+        except OSError:
+            pass
+
+    def status(self):
+        return self.data["status"]
+
+
+# ---------------------------------------------------------------------------
+def _update_live(arm_state: ArmState, msg: dict):
+    live = arm_state.live
+    if msg.get("method") != "session/update":
+        return
+    u = msg.get("params", {}).get("update", {})
+    k = u.get("sessionUpdate")
+    now = time.time()
+    if k == "tool_call":
+        live["tool_calls"] += 1
+        if live["first_tool_at"] is None:
+            live["first_tool_at"] = now
+        kind = (u.get("kind") or "").lower()
+        title = (u.get("title") or "").lower()
+        if kind in ("edit", "write") or "wrote" in title or "edit" in title:
+            if live["first_edit_at"] is None:
+                live["first_edit_at"] = now
+            for c in u.get("content") or []:
+                if isinstance(c, dict) and c.get("path"):
+                    live["files_touched"].add(c["path"])
+            ri = u.get("rawInput") or {}
+            for key in ("file_path", "path"):
+                if ri.get(key):
+                    live["files_touched"].add(ri[key])
+    elif k == "usage_update":
+        meta = u.get("_meta") or {}
+        live["tokens"] = {
+            "input": meta.get("cognition.ai/inputTokens"),
+            "output": meta.get("cognition.ai/outputTokens"),
+            "cached": meta.get("cognition.ai/cachedReadTokens"),
+        }
+
+
+def _run_arm(run: Run, arm: str, api_key: str, exe: str,
+             timeout: int = ARM_TIMEOUT):
+    st = run.data["arms"][arm]
+    ws = Path(st["workspace"])
+    st["status"] = "running"
+    st["started_at"] = time.time()
+    run.save()
+    events: list[dict] = []
+    agent_stopped_stats = None
+    session_stats = None
+    prompt_result = None
+    followup_rid = None
+
+    def on_msg(msg):
+        events.append(msg)
+        run.emit(arm, msg)
+        _update_live(st, msg)
+        nonlocal agent_stopped_stats, session_stats
+        if msg.get("method") == "_cognition.ai/agent_stopped" \
+                and agent_stopped_stats is None:
+            agent_stopped_stats = msg.get("params", {}).get("stats")
+        meta = (msg.get("params", {}).get("update", {}) or {}).get("_meta", {})
+        ss = meta.get("cognition.ai/sessionStats")
+        if ss:
+            session_stats = ss
+
+    client = AcpClient(exe, run.data["model"], api_key, cwd=str(ws),
+                       client_name=f"skill-demo-{arm}",
+                       extra_env=workspace.agent_env(run.data["mode"], ws))
+    run.clients[arm] = client
+    try:
+        client.start()
+        st["session_id"] = client.new_session(str(ws))
+        run.save()
+        # capture every notification (handler stays registered whole run)
+        client._notification_handlers.append(on_msg)
+        res = client.prompt(st["session_id"], run.data["prompt"],
+                            timeout=timeout)
+        prompt_result = res["raw"]
+        st["stop_reason"] = res["stopReason"]
+        if not run.cancelled:
+            try:
+                res2 = client.prompt(st["session_id"], "/session-stats",
+                                     timeout=FOLLOWUP_TIMEOUT)
+                for m in events[::-1]:
+                    if m.get("method") == "_cognition.ai/agent_stopped":
+                        followup_rid = (m.get("params", {}).get("stats") or {}
+                                        ).get("requestId")
+                        break
+            except Exception as e:
+                st.setdefault("warnings", []).append(f"session-stats: {e}")
+    except Exception as e:
+        st["status"] = "error"
+        st["error"] = ("timeout" if isinstance(e, TimeoutError)
+                       else f"{type(e).__name__}: {e}")
+    finally:
+        try:
+            client.stop()
+        except Exception:
+            pass
+        run.clients.pop(arm, None)
+        st["finished_at"] = time.time()
+        wall = st["finished_at"] - (st["started_at"] or st["finished_at"])
+        try:
+            m = metrics.compute(
+                ws, run.data["mode"], events, prompt_result,
+                agent_stopped_stats, session_stats, followup_rid)
+            m["wall_seconds"] = round(wall, 1)
+            m["diff"] = metrics.diff_stats(ws)
+            patch = m["diff"].pop("patch", "")
+            adir = run.artifacts_dir(arm)
+            (adir / "diff.patch").write_text(patch, encoding="utf-8")
+            if run.data["mode"] == "brownfield":
+                m["tests"] = metrics.run_tests(ws)
+                (adir / "tests.txt").write_text(
+                    m["tests"].get("output_tail", ""), encoding="utf-8")
+            else:
+                m["greenfield"] = metrics.greenfield_checks(ws)
+                m["greenfield"]["preview_url"] = (
+                    f"/runs/{run.id}/{arm}/index.html")
+            fm = m.pop("_final_message", "")
+            if fm:
+                (adir / "final_message.md").write_text(fm, encoding="utf-8")
+            st["metrics"] = m
+        except Exception as e:
+            st.setdefault("warnings", []).append(f"metrics: {e}")
+        if st["status"] != "error":
+            st["status"] = "done"
+        st["live"] = {k: (sorted(v) if isinstance(v, set) else v)
+                      for k, v in st.live.items()}
+        run.save()
+
+
+class IntegrityError(RuntimeError):
+    def __init__(self, changed, added, missing):
+        super().__init__(
+            f"example/CommonCare has drifted: {len(changed)} changed, "
+            f"{len(added)} added, {len(missing)} missing. "
+            "Restore with: git checkout -- example/CommonCare")
+        self.detail = {"changed": changed, "added": added,
+                       "missing": missing}
+
+
+NO_SERVER_HINT = (" Do not start any servers or Docker; "
+                  "running the test suite is sufficient.")
+
+
+def start_run(mode: str, profile: str, prompt: str, model: str,
+              timeout: int = ARM_TIMEOUT) -> Run:
+    if mode == "brownfield":
+        ok, changed, added, missing = integrity.verify()
+        if not ok:
+            raise IntegrityError(changed, added, missing)
+        if "server" not in prompt.lower():
+            prompt += NO_SERVER_HINT
+    run = Run(_new_run_id(), mode, profile, prompt, model)
+    run.dir.mkdir(parents=True, exist_ok=True)
+
+    api_key = extract_api_key()
+    exe = find_devin_exe()
+
+    for arm in ("baseline", "skilled"):
+        prepare = None
+        if arm == "skilled":
+            def prepare(d, _mode=mode, _profile=profile, _st=None):
+                return skills.install_into(d, _mode, _profile)
+        ws = workspace.create_workspace(run.id, arm, mode, prepare=prepare)
+        st = run.data["arms"][arm]
+        st["workspace"] = str(ws)
+        if arm == "skilled":
+            st["skills_installed"] = [
+                p.name for p in (ws / ".agents" / "skills").iterdir()
+            ] if (ws / ".agents" / "skills").is_dir() else []
+
+    run.data["status"] = "running"
+    run.save()
+    with _LOCK:
+        _RUNS[run.id] = run
+
+    def runner():
+        try:
+            _run_arm(run, arm_name, api_key, exe, timeout)
+        except Exception as e:
+            st = run.data["arms"][arm_name]
+            st["status"] = "error"
+            st["error"] = f"arm crash: {e}"
+            run.save()
+
+    for arm_name in ("baseline", "skilled"):
+        t = threading.Thread(target=runner, daemon=True)
+        t.start()
+        run.threads.append(t)
+
+    def waiter():
+        for t in run.threads:
+            t.join()
+        statuses = [a["status"] for a in run.data["arms"].values()]
+        run.data["status"] = "done" if all(s == "done" for s in statuses) \
+            else "error"
+        run.save()
+        with run.cond:
+            run.cond.notify_all()
+
+    threading.Thread(target=waiter, daemon=True).start()
+    return run
+
+
+def cancel_run(run_id: str) -> bool:
+    run = _RUNS.get(run_id)
+    if not run:
+        return False
+    run.cancelled = True
+    for c in run.clients.values():
+        try:
+            c.stop()
+        except Exception:
+            pass
+    for a in run.data["arms"].values():
+        if a["status"] == "running":
+            a["status"] = "error"
+            a["error"] = "cancelled"
+    run.data["status"] = "error"
+    run.save()
+    return True
+
+
+def get_run(run_id: str) -> Run | None:
+    with _LOCK:
+        if run_id in _RUNS:
+            return _RUNS[run_id]
+    d = RUNS_DIR / run_id / "run.json"
+    if d.is_file():
+        data = json.loads(d.read_text(encoding="utf-8"))
+        run = Run(run_id, data["mode"], data["profile"],
+                  data["prompt"], data["model"])
+        run.data = data
+        # rehydrate events for SSE replay
+        for arm in ("baseline", "skilled"):
+            f = run.artifacts_dir(arm) / "events.jsonl"
+            if f.is_file():
+                for line in f.read_text(encoding="utf-8",
+                                        errors="replace").splitlines():
+                    try:
+                        e = json.loads(line)
+                        run.events.append({"t": e.get("t"), "arm": arm,
+                                           "msg": e.get("msg")})
+                    except json.JSONDecodeError:
+                        pass
+        run.events.sort(key=lambda e: e["t"] or 0)
+        with _LOCK:
+            _RUNS[run_id] = run
+        return run
+    return None
+
+
+def list_runs() -> list[dict]:
+    out = []
+    if RUNS_DIR.is_dir():
+        for d in sorted(RUNS_DIR.iterdir(), reverse=True):
+            f = d / "run.json"
+            if f.is_file():
+                try:
+                    r = json.loads(f.read_text(encoding="utf-8"))
+                    out.append({"id": r["id"], "created_at": r["created_at"],
+                                "mode": r["mode"], "profile": r["profile"],
+                                "status": r["status"],
+                                "prompt": r["prompt"][:80]})
+                except Exception:
+                    pass
+    return out

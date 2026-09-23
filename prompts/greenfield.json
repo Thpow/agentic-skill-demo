@@ -1,0 +1,17 @@
+[
+  {
+    "id": "waterfall",
+    "title": "Waterfall",
+    "prompt": "Create a single self-contained index.html with an HTML5 canvas animation of a waterfall: water cascading over rocks, mist/spray particles at the base, and ripples in the pool below. No external libraries; plain JS and CSS. The canvas must resize responsively with the window and the animation should loop smoothly. Make it visually polished. Write a single file index.html in the current directory with no external dependencies. Do not ask questions."
+  },
+  {
+    "id": "aurora",
+    "title": "Aurora borealis over a lake",
+    "prompt": "Create a single self-contained index.html with an HTML5 canvas animation of the aurora borealis over a still lake: shifting green/purple curtains of light in a starry night sky, reflected and gently distorted in the water below, with a dark treeline silhouette on the horizon. No external libraries; plain JS and CSS. The canvas must resize responsively and the animation should loop smoothly. Write a single file index.html in the current directory with no external dependencies. Do not ask questions."
+  },
+  {
+    "id": "rainy-window",
+    "title": "Rain on a window at night",
+    "prompt": "Create a single self-contained index.html with an HTML5 canvas animation of rain on a window at night: droplets forming, merging and trickling down the glass, with out-of-focus city lights bokeh glowing through the wet pane. No external libraries; plain JS and CSS. The canvas must resize responsively and the animation should loop smoothly. Write a single file index.html in the current directory with no external dependencies. Do not ask questions."
+  }
+]

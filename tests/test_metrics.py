@@ -1,0 +1,147 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from demo import metrics
+
+
+def git(ws, *args):
+    subprocess.run(["git", *args], cwd=ws, check=True,
+                   capture_output=True)
+
+
+class TempRepo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self.tmp.name)
+        (self.ws / "src").mkdir()
+        (self.ws / "src" / "a.py").write_text("x = 1\ny = 2\n")
+        (self.ws / "keep.py").write_text("k = 0\n")
+        git(self.ws, "init", "-q")
+        git(self.ws, "add", "-A")
+        git(self.ws, "-c", "user.name=t", "-c", "user.email=t@t",
+            "commit", "-qm", "base")
+        git(self.ws, "tag", "base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_diff_stats(self):
+        # modify
+        (self.ws / "src" / "a.py").write_text("x = 1\ny = 22\nz = 3\n")
+        # delete
+        (self.ws / "keep.py").unlink()
+        # new file
+        (self.ws / "new.py").write_text("n = 9\nn2 = 10\n")
+        # scaffolding that must be excluded
+        (self.ws / ".agents" / "skills" / "s").mkdir(parents=True)
+        (self.ws / ".agents" / "skills" / "s" / "SKILL.md").write_text("---\n")
+        (self.ws / "AGENTS.md").write_text("skills!\n")
+        (self.ws / "events.jsonl").write_text("{}\n")
+        (self.ws / "plans").mkdir()
+        (self.ws / "plans" / "p.md").write_text("plan\n")
+
+        d = metrics.diff_stats(self.ws)
+        self.assertEqual(d["new_files"], 1)
+        self.assertEqual(d["deleted_files"], 1)
+        self.assertEqual(sorted(d["changed_files"]),
+                         ["keep.py", "new.py", "src/a.py"])
+        self.assertEqual(d["lines_added"], 4)   # +y22 +z, new.py x2
+        self.assertEqual(d["lines_removed"], 2)  # -y2, keep.py
+        self.assertGreater(d["chars_added"], 0)
+        self.assertGreater(d["chars_removed"], 0)
+        self.assertIn(".agents/skills/s/SKILL.md", d["scaffold_files_touched"])
+        self.assertIn("AGENTS.md", d["scaffold_files_touched"])
+        self.assertIn("events.jsonl", d["scaffold_files_touched"])
+        self.assertIn("plans/p.md", d["scaffold_files_touched"])
+        self.assertIn("diff --git", d["patch"])
+
+
+class TestParse(unittest.TestCase):
+    def test_pytest_summary(self):
+        self.assertEqual(
+            metrics.parse_pytest_summary("=== 3 failed, 200 passed, 7 skipped in 40.1s ==="),
+            {"passed": 200, "failed": 3, "skipped": 7, "errors": 0})
+        self.assertEqual(
+            metrics.parse_pytest_summary("=== 209 passed, 7 skipped in 43.02s ==="),
+            {"passed": 209, "failed": 0, "skipped": 7, "errors": 0})
+        r = metrics.parse_pytest_summary("=== 1 error in 0.5s ===")
+        self.assertEqual(r["errors"], 1)
+        self.assertEqual(r["passed"], 0)
+
+
+class TestCompare(unittest.TestCase):
+    def test_pct(self):
+        b = {"tokens": {"total": 100}, "x": 0}
+        s = {"tokens": {"total": 80}, "x": 5}
+        c = metrics.compare(b, s)
+        self.assertEqual(c["tokens.total"]["delta"], -20)
+        self.assertAlmostEqual(c["tokens.total"]["pct"], -20.0)
+        self.assertIsNone(c["x"]["pct"])  # baseline 0 -> null pct
+        self.assertEqual(c["x"]["delta"], 5)
+
+
+class TestComputeFromEvents(unittest.TestCase):
+    def test_probe_style(self):
+        events = [
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "hello world"}}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "edit",
+                "title": "Wrote x"}}},
+            {"method": "_cognition.ai/agent_stopped", "params": {"stats": {
+                "toolCalls": 1, "filesChanged": 1, "requestId": "r1"}}},
+            {"result": {"stopReason": "end_turn", "usage": {
+                "totalTokens": 10, "inputTokens": 8, "outputTokens": 2}}},
+        ]
+        m = compute_events = metrics.compute(
+            Path("."), "greenfield", events,
+            session_stats={"requests": [
+                {"requestId": "r1", "tokenCostUsd": 0.01},
+                {"requestId": "r2", "tokenCostUsd": 0.02}]},
+            followup_request_id="r2")
+        self.assertEqual(m["tokens"]["total"], 10)
+        self.assertEqual(m["agent"]["tool_calls"], 1)
+        # r1 == first-turn requestId -> follow-up r2 excluded
+        self.assertAlmostEqual(m["cost_usd"]["value"], 0.01)
+        self.assertEqual(m["activity"]["message_words"], 2)
+        self.assertEqual(m["activity"]["tool_calls_by_kind"], {"edit": 1})
+        self.assertEqual(m["_final_message"], "hello world")
+
+    def test_skills_consulted(self):
+        base = r"C:\ws\run\skilled"
+        events = [
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "read",
+                "title": "Read SKILL.md",
+                "rawInput": {"file_path": base + r"\.agents\skills\ponytail\SKILL.md"}}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "read",
+                "title": "Read",
+                "locations": [{"path": base + "/.agents/skills/caveman/SKILL.md"}]}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "read",
+                "title": "Read app.py",
+                "rawInput": {"file_path": base + r"\app.py"}}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "edit",
+                "title": "Wrote x",
+                "rawInput": {"file_path": base + r"\.agents\skills\ponytail\x"}}}},
+            {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call",
+                "title": "Invoked skill karpathy-guidelines",
+                "rawInput": {"skill": "karpathy-guidelines"},
+                "_meta": {"cognition.ai/inferenceToolName": "skill"}}}},
+        ]
+        m = metrics.compute(Path("."), "greenfield", events)
+        self.assertEqual(m["activity"]["skills_consulted"],
+                         ["caveman", "karpathy-guidelines", "ponytail"])
+        self.assertEqual(m["activity"]["tool_calls_by_kind"]["skill"], 1)
+        self.assertEqual(m["activity"]["skills_consulted_count"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
