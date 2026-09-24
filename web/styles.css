@@ -136,3 +136,23 @@ button.small { font-size: 11px; padding: 2px 8px; }
 details.priming { margin-bottom: 8px; }
 details.priming summary { color: var(--dim); font-size: 11px; cursor: pointer; }
 .priming-body { opacity: .65; font-size: 12px; border-left: 2px solid var(--border); padding-left: 8px; }
+
+/* N-arm layout + breakdown */
+.cols { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.pv-cols { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+#fv-cols { display: flex; gap: 10px; }
+#fv-cols .fv-col { flex: 1 0 320px; min-width: 280px; }
+.fv-head { position: sticky; top: 0; background: var(--panel2); padding: 4px 8px;
+  font-weight: 600; border-bottom: 1px solid var(--border); }
+table.cmp td, table.cmp th { padding: 4px 10px; border-bottom: 1px solid var(--border); }
+table.cmp td .delta { font-size: 11px; }
+.delta.good { color: var(--green); } .delta.bad { color: var(--red); }
+.delta.neutral { color: var(--dim); }
+#breakdown h4 { margin: 14px 0 4px; color: var(--accent); }
+.section-failed { color: var(--red); border: 1px solid var(--red);
+  padding: 8px; margin: 8px 0; border-radius: 6px; font-size: 12px; }
+.arms { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+.arm-pick { font-size: 12px; }
+.arm-pick .skill-ul { max-height: 140px; overflow: auto; font-size: 11px;
+  margin: 4px 0; padding-left: 16px; }
+#scorecards table { width: auto; min-width: 60%; }

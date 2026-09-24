@@ -60,6 +60,7 @@ def config_payload(model: str) -> dict:
         "model": model,
         "devin_exe": exe,
         "ide_login_ok": ide_ok,
+        "arms": dict(runner.ARMS),
         "profiles": profiles,
         "presets": presets,
         "global_skill_leak": global_skill_leak(),
@@ -114,11 +115,13 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             try:
                 run = runner.start_run(
-                    b.get("mode", "greenfield"), b.get("profile", "lean"),
-                    b["prompt"], b.get("model") or self.model)
+                    b.get("mode", "greenfield"), b["prompt"],
+                    b.get("model") or self.model, arms=b.get("arms"))
                 self._json(run.data)
             except runner.IntegrityError as e:
                 self._json({"error": str(e), "integrity": e.detail}, 409)
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
             except Exception as e:
                 self._json({"error": str(e)}, 500)
         elif path.startswith("/api/runs/") and path.endswith("/cancel"):
@@ -146,10 +149,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "not found"}, 404)
                     return
                 data = dict(run.data)
-                b = data["arms"]["baseline"].get("metrics")
-                s = data["arms"]["skilled"].get("metrics")
-                data["compare"] = metrics.compare(b or {}, s or {}) \
-                    if b and s else None
+                mets = {a: st.get("metrics")
+                        for a, st in data["arms"].items()}
+                base = "baseline" if "baseline" in mets else \
+                    next(iter(mets), None)
+                data["compare"] = metrics.compare_multi(mets, base) \
+                    if base else None
                 self._json(data)
             elif len(parts) == 5 and parts[4] == "events":
                 self._sse(rid)

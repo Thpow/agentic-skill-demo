@@ -497,6 +497,20 @@ def compare(baseline: dict, skilled: dict) -> dict:
     return out
 
 
+def compare_multi(metrics_by_arm: dict, baseline: str = "baseline") -> dict:
+    """{arm: {path: {baseline, value, delta, pct}}} vs the baseline arm."""
+    b = metrics_by_arm.get(baseline) or {}
+    out = {}
+    for arm, m in metrics_by_arm.items():
+        if arm == baseline or not m:
+            continue
+        cmp_ = compare(b, m)
+        out[arm] = {k: {"baseline": v["baseline"], "value": v["skilled"],
+                        "delta": v["delta"], "pct": v["pct"]}
+                    for k, v in cmp_.items()}
+    return out
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("usage: python -m demo.metrics runs/<id>/<arm> [mode] "

@@ -34,7 +34,7 @@ def create_workspace(run_id: str, arm: str, mode: str,
     ``prepare`` (e.g. a skills.install_into partial) runs after population but
     before the base commit, so installed skills don't pollute the agent diff.
     """
-    assert arm in ("baseline", "skilled"), arm
+    assert arm and "/" not in arm and ".." not in arm, arm
     dst = RUNS_DIR / run_id / arm
     if dst.exists():
         shutil.rmtree(dst)

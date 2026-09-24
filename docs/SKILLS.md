@@ -1,6 +1,6 @@
 # Skill selection: what is installed, why, and what was deliberately left out
 
-The skilled arm of every run gets a curated set of skills copied flat into
+The skilled arms of every run (lean and full profiles, run in parallel) get a curated set of skills copied flat into
 `<workspace>/.agents/skills/<name>/SKILL.md`. That location was chosen on
 purpose: it is scanned by **both** the Devin CLI/IDE and **VS Code GitHub
 Copilot** (`.github/skills`, `.claude/skills`, `.agents/skills`), so the same
@@ -59,7 +59,7 @@ plan-file tokens without proven payoff here.
 ## Always-on priming
 
 `caveman` and `ponytail` are *primed* before the measured turn in every
-skilled run: the runner sends `/caveman` then `/ponytail` as real slash
+skilled arm (both lean and full — they are in every profile via ALWAYS_ON): the runner sends `/caveman` then `/ponytail` as real slash
 commands (the ACP server expands them to the SKILL.md content in context).
 The baseline arm gets the same number of neutral priming turns
 ("confirm you are ready" / "Acknowledged?") for symmetry — deliberately

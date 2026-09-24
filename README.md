@@ -34,8 +34,8 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
 
 1. The example app is verified pristine (`demo/integrity.py` — sha256
    manifest; a brownfield run refuses to start on drift).
-2. Two fresh workspaces are created under `runs/<id>/baseline` and
-   `runs/<id>/skilled`. For brownfield, each gets its own `.venv` (created
+2. One fresh workspace per arm under `runs/<id>/<arm>` — baseline (no
+   skills), lean, and full (any subset selectable in the UI). For brownfield, each gets its own `.venv` (created
    `--without-pip` + `ensurepip`, plus a `shared.pth` pointing at the shared
    venv's site-packages) so `pip install` by an agent can never leak across
    arms. Nothing ever writes to `example/`.
@@ -43,7 +43,7 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
    `AGENTS.md`, committed into the `base` tag so they never pollute the diff.
 4. Each arm spawns its own `devin acp --model glm` process
    (`--permission-mode dangerous`, auto-approved), opens a session, and gets
-   a **priming phase**: the skilled arm receives `/caveman` + `/ponytail`
+   a **priming phase**: the skilled arms (lean and full) receive `/caveman` + `/ponytail`
    (slash commands the ACP server expands into the skill content); the
    baseline arm receives the same number of neutral turns (no
    format instructions, so they can't leak a reply style). Priming

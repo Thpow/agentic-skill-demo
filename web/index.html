@@ -23,16 +23,10 @@
       <button data-mode="brownfield" class="active">Brownfield: CommonCare</button>
       <button data-mode="greenfield">Greenfield: Canvas</button>
     </div>
-    <div class="toggle" id="profile-toggle">
-      <button data-profile="lean" class="active">Lean (optimized: fewer tokens, precise diffs)</button>
-      <button data-profile="full">Full (kitchen sink — everything)</button>
-    </div>
+    <div id="arm-picker" class="arms"></div>
     <span class="pill" style="color:var(--dim)">Always on: caveman, ponytail (primed before the timer starts)</span>
     <select id="past-runs"><option value="">Load past run…</option></select>
   </div>
-  <details id="skill-list-details"><summary>Skills to install (<span id="skill-count">0</span>)</summary>
-    <ul id="skill-list"></ul>
-  </details>
   <div id="presets" class="chips"></div>
   <textarea id="prompt" rows="5" placeholder="Describe the task…"></textarea>
   <div class="row" style="margin-top:10px;align-items:flex-start">
@@ -43,18 +37,7 @@
 
 <section id="live" class="panel hidden">
   <h2 id="live-title">Live</h2>
-  <div class="cols">
-    <div class="col" id="col-baseline">
-      <h3>Baseline <small>no skills</small></h3>
-      <div class="status-strip" id="status-baseline"></div>
-      <div class="transcript" id="tx-baseline"></div>
-    </div>
-    <div class="col" id="col-skilled">
-      <h3>Skilled <small id="skilled-n"></small></h3>
-      <div class="status-strip" id="status-skilled"></div>
-      <div class="transcript" id="tx-skilled"></div>
-    </div>
-  </div>
+  <div class="cols" id="live-cols"></div>
 </section>
 
 <section id="results" class="panel hidden">
@@ -62,42 +45,28 @@
   <div id="run-meta" class="runmeta"></div>
 
   <div id="greenfield-previews" class="hidden">
-    <div class="pv-cols">
-      <div class="pv-box">
-        <div class="pv-bar"><b>Baseline</b>
-          <span class="pv-err" id="err-baseline"></span>
-          <button class="small" onclick="pvReload('baseline')">reload</button>
-          <button class="small" onclick="pvFull('baseline')">fullscreen</button>
-          <button class="small" onclick="pvTab('baseline')">open in tab</button>
-        </div>
-        <iframe id="pv-baseline" sandbox="allow-scripts"></iframe>
-        <div class="pv-checks" id="checks-baseline"></div>
-      </div>
-      <div class="pv-box">
-        <div class="pv-bar"><b>Skilled</b>
-          <span class="pv-err" id="err-skilled"></span>
-          <button class="small" onclick="pvReload('skilled')">reload</button>
-          <button class="small" onclick="pvFull('skilled')">fullscreen</button>
-          <button class="small" onclick="pvTab('skilled')">open in tab</button>
-        </div>
-        <iframe id="pv-skilled" sandbox="allow-scripts"></iframe>
-        <div class="pv-checks" id="checks-skilled"></div>
-      </div>
-    </div>
-    <div class="row"><button id="reload-previews">Reload both</button></div>
+    <div class="pv-cols" id="pv-cols"></div>
+    <div class="row"><button id="reload-previews">Reload all</button></div>
   </div>
 
-  <div id="scorecards" class="scorecards"></div>
+  <h3>Headline</h3>
+  <div id="scorecards"></div>
+  <div id="priming-row" class="note hidden"></div>
   <p id="honest-note" class="note"></p>
-  <h3>Everything else</h3>
-  <table id="compare-table"></table>
+
+  <h3>Comprehensive breakdown</h3>
+  <div id="breakdown"></div>
 
   <h3>Changes explorer</h3>
   <div id="explorer">
     <div id="file-tree">
       <div class="row">
         <input id="file-filter" placeholder="filter files…" oninput="renderTree()">
-        <label><input type="checkbox" id="tree-mode" onchange="renderTree()"> only one arm</label>
+        <select id="tree-mode" onchange="renderTree()">
+          <option value="all">all files</option>
+          <option value="all-arms">touched by all arms</option>
+          <option value="some">only some arms</option>
+        </select>
         <label><input type="checkbox" id="sync-scroll" checked> sync scroll</label>
       </div>
       <div id="tree-list"></div>
@@ -112,23 +81,14 @@
         <button data-tab="base" onclick="setTab('base')">Base (original)</button>
         <span id="file-name"></span>
       </div>
-      <div class="cols">
-        <div class="fv-col" id="fv-baseline" onscroll="synced(this,'fv-skilled')"></div>
-        <div class="fv-col" id="fv-skilled" onscroll="synced(this,'fv-baseline')"></div>
-      </div>
+      <div class="cols" id="fv-cols" style="overflow-x:auto"></div>
     </div>
   </div>
 
   <h3>Final messages</h3>
-  <div class="cols">
-    <div><div id="final-baseline" class="md"></div></div>
-    <div><div id="final-skilled" class="md"></div></div>
-  </div>
+  <div class="cols" id="final-cols"></div>
   <h3>Test output</h3>
-  <div class="cols">
-    <div><details><summary>baseline tests.txt</summary><pre id="tests-baseline"></pre></details></div>
-    <div><details><summary>skilled tests.txt</summary><pre id="tests-skilled"></pre></details></div>
-  </div>
+  <div class="cols" id="tests-cols"></div>
 </section>
 
 <script src="/web/app.js"></script>

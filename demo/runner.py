@@ -1,4 +1,8 @@
-"""Run orchestration: two parallel ACP arms (baseline / skilled) per run."""
+"""Run orchestration: N parallel ACP arms per run.
+
+ARMS maps arm name -> skill profile (None = no skills). Baseline is always
+present; lean and full both get caveman+ponytail priming.
+"""
 import functools
 import json
 import os
@@ -17,6 +21,9 @@ from .paths import RUNS_DIR
 ARM_TIMEOUT = 30 * 60          # per-arm prompt timeout (s)
 FOLLOWUP_TIMEOUT = 120         # /session-stats follow-up
 
+# arm name -> skill profile (None = unskilled baseline)
+ARMS = {"baseline": None, "lean": "lean", "full": "full"}
+
 _RUNS: dict[str, "Run"] = {}
 _LOCK = threading.Lock()
 
@@ -26,26 +33,28 @@ def _new_run_id() -> str:
 
 
 class ArmState(dict):
-    def __init__(self):
+    def __init__(self, profile=None):
         super().__init__(status="pending", workspace=None, session_id=None,
                          started_at=None, finished_at=None, error=None,
-                         stop_reason=None, metrics=None, skills_installed=[])
+                         stop_reason=None, metrics=None, skills_installed=[],
+                         profile=profile)
         self.live = {"elapsed": 0.0, "tool_calls": 0, "files_touched": set(),
                      "tokens": {}, "first_tool_at": None, "first_edit_at": None}
 
 
 class Run:
-    def __init__(self, run_id: str, mode: str, profile: str,
-                 prompt: str, model: str):
+    def __init__(self, run_id: str, mode: str,
+                 prompt: str, model: str, arms=None):
         self.id = run_id
         self.dir = RUNS_DIR / run_id
+        arms = list(arms or ARMS)
         self.data = {
             "id": run_id,
             "created_at": datetime.now().isoformat(timespec="seconds"),
-            "mode": mode, "profile": profile, "prompt": prompt,
+            "mode": mode, "prompt": prompt,
             "model": model, "status": "preparing",
-            "priming": {"baseline": [], "skilled": []},
-            "arms": {"baseline": ArmState(), "skilled": ArmState()},
+            "priming": {a: [] for a in arms},
+            "arms": {a: ArmState(ARMS.get(a)) for a in arms},
         }
         self.events: list[dict] = []          # for SSE replay
         self.cond = threading.Condition()     # SSE live tail
@@ -146,14 +155,14 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         if ss:
             session_stats = ss
 
-    primed = (skills.SKILLED_PRIMING_PROMPTS if arm == "skilled"
+    primed = (skills.SKILLED_PRIMING_PROMPTS if st.get("profile")
               else skills.BASELINE_PRIMING_PROMPTS)
     run.data["priming"][arm] = primed
     priming = {"prompts": primed,
                "tokens": {"input": 0, "output": 0, "cached": 0, "total": 0},
                "cost_usd": None, "seconds": 0.0,
                "skills_activated": (["caveman", "ponytail"]
-                                    if arm == "skilled" else []),
+                                    if st.get("profile") else []),
                "source": "provider"}
     measured_start = measured_iso = None
     wall = 0.0
@@ -278,29 +287,37 @@ NO_SERVER_HINT = (" Do not start any servers or Docker; "
                   "running the test suite is sufficient.")
 
 
-def start_run(mode: str, profile: str, prompt: str, model: str,
-              timeout: int = ARM_TIMEOUT) -> Run:
+def start_run(mode: str, prompt: str, model: str,
+              arms=None, timeout: int = ARM_TIMEOUT) -> Run:
+    arms = list(arms or ARMS)
+    for a in arms:
+        if a not in ARMS:
+            raise ValueError(f"unknown arm: {a}")
+    if "baseline" not in arms or len(arms) < 2:
+        raise ValueError("arms must include 'baseline' plus at least one "
+                         "skilled arm")
     if mode == "brownfield":
         ok, changed, added, missing = integrity.verify()
         if not ok:
             raise IntegrityError(changed, added, missing)
         if "server" not in prompt.lower():
             prompt += NO_SERVER_HINT
-    run = Run(_new_run_id(), mode, profile, prompt, model)
+    run = Run(_new_run_id(), mode, prompt, model, arms=arms)
     run.dir.mkdir(parents=True, exist_ok=True)
 
     api_key = extract_api_key()
     exe = find_devin_exe()
 
-    for arm in ("baseline", "skilled"):
+    for arm in arms:
+        profile = ARMS[arm]
         prepare = None
-        if arm == "skilled":
+        if profile:
             def prepare(d, _mode=mode, _profile=profile, _st=None):
                 return skills.install_into(d, _mode, _profile)
         ws = workspace.create_workspace(run.id, arm, mode, prepare=prepare)
         st = run.data["arms"][arm]
         st["workspace"] = str(ws)
-        if arm == "skilled":
+        if profile:
             st["skills_installed"] = [
                 p.name for p in (ws / ".agents" / "skills").iterdir()
             ] if (ws / ".agents" / "skills").is_dir() else []
@@ -310,7 +327,7 @@ def start_run(mode: str, profile: str, prompt: str, model: str,
     with _LOCK:
         _RUNS[run.id] = run
 
-    def runner():
+    def runner(arm_name):
         try:
             _run_arm(run, arm_name, api_key, exe, timeout)
         except Exception as e:
@@ -319,8 +336,8 @@ def start_run(mode: str, profile: str, prompt: str, model: str,
             st["error"] = f"arm crash: {e}"
             run.save()
 
-    for arm_name in ("baseline", "skilled"):
-        t = threading.Thread(target=runner, daemon=True)
+    for arm_name in arms:
+        t = threading.Thread(target=runner, args=(arm_name,), daemon=True)
         t.start()
         run.threads.append(t)
 
@@ -364,11 +381,14 @@ def get_run(run_id: str) -> Run | None:
     d = RUNS_DIR / run_id / "run.json"
     if d.is_file():
         data = json.loads(d.read_text(encoding="utf-8"))
-        run = Run(run_id, data["mode"], data["profile"],
-                  data["prompt"], data["model"])
+        # legacy 2-arm runs: "skilled" arm gets the legacy run.profile
+        if "skilled" in data.get("arms", {}) and data.get("profile"):
+            data["arms"]["skilled"].setdefault("profile", data["profile"])
+        run = Run(run_id, data["mode"], data["prompt"], data["model"],
+                  arms=list(data["arms"]))
         run.data = data
         # rehydrate events for SSE replay
-        for arm in ("baseline", "skilled"):
+        for arm in data["arms"]:
             f = run.artifacts_dir(arm) / "events.jsonl"
             if f.is_file():
                 for line in f.read_text(encoding="utf-8",
@@ -396,7 +416,9 @@ def list_runs() -> list[dict]:
                 try:
                     r = json.loads(f.read_text(encoding="utf-8"))
                     out.append({"id": r["id"], "created_at": r["created_at"],
-                                "mode": r["mode"], "profile": r["profile"],
+                                "mode": r["mode"],
+                                "profile": r.get("profile", ""),
+                                "arms": list(r.get("arms", {})),
                                 "status": r["status"],
                                 "prompt": r["prompt"][:80]})
                 except Exception:

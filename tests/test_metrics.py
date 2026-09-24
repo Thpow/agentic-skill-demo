@@ -82,6 +82,16 @@ class TestCompare(unittest.TestCase):
         self.assertIsNone(c["x"]["pct"])  # baseline 0 -> null pct
         self.assertEqual(c["x"]["delta"], 5)
 
+    def test_compare_multi(self):
+        mets = {"baseline": {"tokens": {"total": 100}},
+                "lean": {"tokens": {"total": 80}},
+                "full": {"tokens": {"total": 120}}}
+        c = metrics.compare_multi(mets)
+        self.assertEqual(sorted(c), ["full", "lean"])   # baseline excluded
+        self.assertEqual(c["lean"]["tokens.total"]["value"], 80)
+        self.assertEqual(c["lean"]["tokens.total"]["baseline"], 100)
+        self.assertAlmostEqual(c["full"]["tokens.total"]["pct"], 20.0)
+
 
 class TestComputeFromEvents(unittest.TestCase):
     def test_probe_style(self):
