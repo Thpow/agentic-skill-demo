@@ -249,10 +249,31 @@ class Handler(BaseHTTPRequestHandler):
         "</script>")
 
     def _preview(self, rid: str, arm: str):
-        """index.html with an error-reporting script injected (never on disk)."""
-        p = self._safe((RUNS_DIR / rid / arm).resolve(), "index.html")
-        if not p.is_file():
-            self._json({"error": "no index.html"}, 404)
+        """Serve the arm's HTML deliverable (metrics.greenfield.target_html,
+        falling back to index.html / first top-level *.html) with an
+        error-reporting script injected (never on disk)."""
+        ws = (RUNS_DIR / rid / arm).resolve()
+        names = []
+        try:
+            run = runner.get_run(rid)
+            gf = (((run.data.get("arms", {}).get(arm) or {})
+                   .get("metrics") or {}).get("greenfield") or {})
+            if gf.get("target_html"):
+                names.append(gf["target_html"])
+        except Exception:
+            pass
+        names.append("index.html")
+        p = None
+        for name in names:
+            cand = self._safe(ws, name)
+            if cand.is_file():
+                p = cand
+                break
+        if p is None:
+            tops = sorted(f for f in ws.glob("*.html") if f.is_file())
+            p = tops[0] if tops else None
+        if p is None:
+            self._json({"error": "no html file produced"}, 404)
             return
         text = p.read_text(encoding="utf-8", errors="replace")
         body = (self._PREVIEW_SNIPPET + text).encode()

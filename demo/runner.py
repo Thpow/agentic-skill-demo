@@ -210,7 +210,13 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         phase = "measured"
         measured_start = time.time()
         measured_iso = datetime.now(timezone.utc).isoformat()
-        res = client.prompt(st["session_id"], run.data["prompt"],
+        # Skilled arms are *instructed* to invoke their skills — that
+        # instruction IS the treatment being measured (agents don't always
+        # auto-invoke the skill tool). Baseline gets the bare prompt.
+        task_prompt = run.data["prompt"]
+        if st.get("profile"):
+            task_prompt += SKILL_NUDGE
+        res = client.prompt(st["session_id"], task_prompt,
                             timeout=timeout)
         wall = time.time() - measured_start
         run.emit(arm, {"result": res["raw"]}, phase)
@@ -272,8 +278,9 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
                     m["tests"].get("output_tail", ""), encoding="utf-8")
             else:
                 m["greenfield"] = metrics.greenfield_checks(ws)
+                target = m["greenfield"].get("target_html") or "index.html"
                 m["greenfield"]["preview_url"] = (
-                    f"/runs/{run.id}/{arm}/index.html")
+                    f"/runs/{run.id}/{arm}/{target}")
             fm = m.pop("_final_message", "")
             if fm:
                 (adir / "final_message.md").write_text(fm, encoding="utf-8")
@@ -299,6 +306,15 @@ class IntegrityError(RuntimeError):
 
 NO_SERVER_HINT = (" Do not start any servers or Docker; "
                   "running the test suite is sufficient.")
+
+# Appended to the MEASURED prompt of skilled arms only (after priming, so
+# it is honestly part of the task instructions). It slightly raises input
+# tokens by design — see docs/SKILLS.md.
+SKILL_NUDGE = (
+    "\n\nSkills are installed under .agents/skills/ (slash commands like "
+    "/frontend-design, /algorithmic-art, /caveman, /ponytail). Invoke the "
+    "ones relevant to this task BEFORE writing code; they are mandatory "
+    "guidance.")
 
 
 def start_run(mode: str, prompt: str, model: str,

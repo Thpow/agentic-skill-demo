@@ -82,6 +82,23 @@ class TestCompare(unittest.TestCase):
         self.assertIsNone(c["x"]["pct"])  # baseline 0 -> null pct
         self.assertEqual(c["x"]["delta"], 5)
 
+    def test_diff_files_not_flattened(self):
+        """diff.files keys are filenames — their dots must not become a.b.c
+        path segments (they'd never resolve via leaf lookups)."""
+        b = {"diff": {"files_changed": 1, "lines_added": 10,
+                      "files": {"index.html": {"added": 10, "removed": 2,
+                                               "status": "added"}}}}
+        s = {"diff": {"files_changed": 2, "lines_added": 5,
+                      "files": {"index.html": {"added": 4, "removed": 1,
+                                               "status": "modified"},
+                                "a.b.c.d": {"added": 1, "removed": 0,
+                                            "status": "added"}}}}
+        c = metrics.compare(b, s)
+        self.assertIn("diff.files_changed", c)
+        self.assertIn("diff.lines_added", c)
+        self.assertFalse(any(k.startswith("diff.files.") for k in c),
+                         f"diff.files leaked into flattened keys: {sorted(c)}")
+
     def test_compare_multi(self):
         mets = {"baseline": {"tokens": {"total": 100}},
                 "lean": {"tokens": {"total": 80}},
@@ -91,6 +108,66 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(c["lean"]["tokens.total"]["value"], 80)
         self.assertEqual(c["lean"]["tokens.total"]["baseline"], 100)
         self.assertAlmostEqual(c["full"]["tokens.total"]["pct"], 20.0)
+
+
+class TestGreenfield(unittest.TestCase):
+    """greenfield_checks on a synthetic workspace (git repo w/ `base`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = Path(self.tmp.name)
+        (self.ws / "README.md").write_text("Create index.html here.\n")
+        git(self.ws, "init", "-q")
+        git(self.ws, "add", "-A")
+        git(self.ws, "-c", "user.name=t", "-c", "user.email=t@t",
+            "commit", "-qm", "base")
+        git(self.ws, "tag", "base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_spec_index_html(self):
+        (self.ws / "index.html").write_text(
+            "<canvas></canvas><script>requestAnimationFrame(f)</script>\n")
+        (self.ws / "notes.md").write_text("unrequested\n")
+        g = metrics.greenfield_checks(self.ws)
+        self.assertTrue(g["spec_index_html"])
+        self.assertTrue(g["index_html_exists"])
+        self.assertEqual(g["target_html"], "index.html")
+        self.assertEqual(g["extra_files"], ["notes.md"])
+        self.assertEqual(g["extra_files_count"], 1)
+        self.assertTrue(g["uses_canvas"])
+        self.assertTrue(g["uses_raf"])
+
+    def test_misnamed_html(self):
+        """Agent wrote rain.html instead of index.html: checks still run on
+        it, spec flag is false, and it counts as an unrequested file."""
+        (self.ws / "rain.html").write_text("<canvas></canvas>\n")
+        (self.ws / "philosophy.md").write_text("thoughts\n")
+        g = metrics.greenfield_checks(self.ws)
+        self.assertFalse(g["spec_index_html"])
+        self.assertFalse(g["index_html_exists"])
+        self.assertEqual(g["target_html"], "rain.html")
+        self.assertEqual(g["extra_files"], ["philosophy.md", "rain.html"])
+        self.assertEqual(g["extra_files_count"], 2)
+        self.assertTrue(g["uses_canvas"])
+        self.assertFalse(g["uses_raf"])
+
+    def test_no_html(self):
+        (self.ws / "only.md").write_text("x\n")
+        g = metrics.greenfield_checks(self.ws)
+        self.assertFalse(g["spec_index_html"])
+        self.assertIsNone(g["target_html"])
+        self.assertEqual(g["extra_files"], ["only.md"])
+        self.assertNotIn("size_bytes", g)
+
+    def test_scaffold_and_modified_base_not_extra(self):
+        (self.ws / "index.html").write_text("x\n")
+        (self.ws / "README.md").write_text("changed\n")  # modified, not new
+        (self.ws / ".agents" / "skills" / "s").mkdir(parents=True)
+        (self.ws / ".agents" / "skills" / "s" / "SKILL.md").write_text("--\n")
+        g = metrics.greenfield_checks(self.ws)
+        self.assertEqual(g["extra_files"], [])
 
 
 class TestComputeFromEvents(unittest.TestCase):
@@ -105,7 +182,8 @@ class TestComputeFromEvents(unittest.TestCase):
             {"method": "_cognition.ai/agent_stopped", "params": {"stats": {
                 "toolCalls": 1, "filesChanged": 1, "requestId": "r1"}}},
             {"result": {"stopReason": "end_turn", "usage": {
-                "totalTokens": 10, "inputTokens": 8, "outputTokens": 2}}},
+                "totalTokens": 10, "inputTokens": 8, "outputTokens": 2,
+                "cachedReadTokens": 5}}},
         ]
         m = compute_events = metrics.compute(
             Path("."), "greenfield", events,
@@ -114,12 +192,23 @@ class TestComputeFromEvents(unittest.TestCase):
                 {"requestId": "r2", "tokenCostUsd": 0.02}]},
             followup_request_id="r2")
         self.assertEqual(m["tokens"]["total"], 10)
+        self.assertEqual(m["tokens"]["input"], 8)
+        self.assertEqual(m["tokens"]["input_uncached"], 3)  # 8 - 5 cached
         self.assertEqual(m["agent"]["tool_calls"], 1)
         # r1 == first-turn requestId -> follow-up r2 excluded
         self.assertAlmostEqual(m["cost_usd"]["value"], 0.01)
         self.assertEqual(m["activity"]["message_words"], 2)
         self.assertEqual(m["activity"]["tool_calls_by_kind"], {"edit": 1})
         self.assertEqual(m["_final_message"], "hello world")
+
+    def test_input_uncached_floor(self):
+        """cached > input (provider quirk) floors at 0; no usage -> None."""
+        pr = {"result": {"usage": {"inputTokens": 5, "cachedReadTokens": 9,
+                                   "totalTokens": 5}}}
+        m = metrics.compute(Path("."), "greenfield", [], prompt_result=pr["result"])
+        self.assertEqual(m["tokens"]["input_uncached"], 0)
+        m2 = metrics.compute(Path("."), "greenfield", [])
+        self.assertIsNone(m2["tokens"]["input_uncached"])
 
     def test_skills_consulted(self):
         base = r"C:\ws\run\skilled"

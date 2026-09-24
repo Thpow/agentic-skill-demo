@@ -407,6 +407,7 @@ function renderStatus(arm, st) {
 /* ---------------- results ---------------- */
 const HEADLINE = [
   ["tokens.input", "Input tokens", "na"],
+  ["tokens.input_uncached", "Input tokens (non-cached)", "lower"],
   ["tokens.output", "Output tokens", "lower"],
   ["tokens.cached_read", "Cached tokens", "na"],
   ["tokens.total", "Total tokens", "lower"],
@@ -423,6 +424,7 @@ const HEADLINE = [
 const BREAKDOWN = [
   ["Tokens", [
     ["tokens.input", "Input tokens", "na"],
+    ["tokens.input_uncached", "Input tokens (non-cached)", "lower"],
     ["tokens.output", "Output tokens", "lower"],
     ["tokens.cached_read", "Cached (input) tokens", "na"],
     ["tokens.total", "Total tokens", "lower"]]],
@@ -469,7 +471,9 @@ const HONEST_NOTE = "How to read this honestly: skills cost input tokens — " +
   "prose. On brownfield tasks the interesting numbers are tests " +
   "passed/failed, files changed (did it touch orthogonal code?) and new " +
   "test functions. All arms run the same model at the same moment on " +
-  "identical fresh copies — the only variable is the skills.";
+  "identical fresh copies — the only variable is the skills. " +
+  "Input tokens include re-sent context; the non-cached figure and " +
+  "cached-share separate skill-context cost from real new tokens.";
 
 function leaf(obj, path) {
   return path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
@@ -493,19 +497,35 @@ function fmt(v) {
 }
 function fmtMoney(v) { return v == null ? "—" : "$" + v.toFixed(4); }
 
-/* one row per metric, one column per arm, delta/% vs baseline */
+/* one row per metric, one column per arm, delta/% vs baseline.
+   Bool/text values render as-is with no delta. "__file__:<path>" rows show
+   each arm's own +/- for that file (from the un-flattened diff.files dict —
+   filenames contain dots, so leaf() paths can't reach them). */
+const disp = (x) => typeof x === "boolean" ? (x ? "✓" : "✗") : fmt(x);
 function cmpRow(path, label, dir, arms, mets) {
+  if (path.startsWith("__file__:")) {
+    const fn = path.slice("__file__:".length);
+    const cells = arms.map(a => {
+      const pf = (mets[a].diff?.files || {})[fn];
+      return pf ? `<td><span class="a">+${fmt(pf.added ?? 0)}</span> ` +
+        `<span class="d">−${fmt(pf.removed ?? 0)}</span></td>` :
+        `<td><span class="delta neutral">—</span></td>`;
+    });
+    return `<tr><td title="${esc(fn)}">${esc(label)}</td>${cells.join("")}</tr>`;
+  }
   const bv = val(mets.baseline || {}, path);
   const cells = arms.map(a => {
     const v = val(mets[a] || {}, path);
-    if (a === "baseline") return `<td>${fmt(v)}</td>`;
+    if (a === "baseline") return `<td>${disp(v)}</td>`;
     if (v == null || bv == null)
-      return `<td>${fmt(v)}<div class="delta neutral">—</div></td>`;
+      return `<td>${disp(v)}<div class="delta neutral">—</div></td>`;
+    if (typeof v !== "number" || typeof bv !== "number")
+      return `<td>${disp(v)}<div class="delta neutral">—</div></td>`;
     const d = v - bv;
     const pct = bv ? (d / Math.abs(bv) * 100) : null;
     const better = dir === "lower" ? d < 0 : dir === "higher" ? d > 0 : null;
     const cls = better == null ? "neutral" : better ? "good" : "bad";
-    return `<td>${fmt(v)}<div class="delta ${cls}">` +
+    return `<td>${disp(v)}<div class="delta ${cls}">` +
       `${d > 0 ? "+" : ""}${fmt(d)}` +
       `${pct == null ? "" : " (" + pct.toFixed(1) + "%)"}</div></td>`;
   });
@@ -600,7 +620,10 @@ async function renderResults(run) {
         ["tests.new_test_functions", "New test functions", "higher"],
         ["tests.exit_code", "pytest exit code", "na"]);
     } else {
-      qual[1].push(["greenfield.index_html_exists", "index.html exists", "na"],
+      qual[1].push(["greenfield.spec_index_html", "index.html per spec", "na"],
+        ["greenfield.index_html_exists", "index.html exists", "na"],
+        ["greenfield.target_html", "HTML file produced", "na"],
+        ["greenfield.extra_files_count", "Unrequested files", "lower"],
         ["greenfield.uses_canvas", "uses <canvas>", "higher"],
         ["greenfield.uses_raf", "animation loop (rAF)", "higher"],
         ["greenfield.external_deps", "External deps", "lower"],
@@ -608,14 +631,15 @@ async function renderResults(run) {
         ["greenfield.line_count", "index.html lines", "lower"],
         ["greenfield.inline_js_chars", "Inline JS chars", "lower"]);
     }
-    // per-file rows under Code changes
+    // per-file rows under Code changes — rendered straight from the raw
+    // diff.files dict (each arm's own +/- per file, no vs-baseline delta:
+    // different arms touch different files)
     const files = new Set();
     for (const a of arms)
       for (const p of Object.keys(mets[a].diff?.files || {})) files.add(p);
     const codeG = groups.find(([g]) => g === "Code changes");
     for (const p of [...files].sort())
-      codeG[1].push([`diff.files.${p}.added`, `· ${p} (+)`, "lower"],
-                    [`diff.files.${p}.removed`, `· ${p} (−)`, "lower"]);
+      codeG[1].push([`__file__:${p}`, `· ${p}`, "na"]);
     $("breakdown").innerHTML = groups.map(([g, rows]) =>
       rows.length ? `<h4>${esc(g)}</h4>${cmpTable(arms, mets, rows)}` : ""
     ).join("");
@@ -819,14 +843,24 @@ function renderChecks(arm, g) {
   const ck = (ok, label) =>
     `<span class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${label}</span>`;
   const el = $("checks-" + arm);
-  if (el) el.innerHTML = [
-    ck(g.index_html_exists, "index.html exists"),
+  if (!el) return;
+  const specOk = g.spec_index_html ?? g.index_html_exists;
+  const specLine = specOk ? ck(true, "index.html") :
+    g.target_html ? ck(false, `named ${esc(g.target_html)} not index.html`) :
+    ck(false, "no .html file produced");
+  const extras = g.extra_files || [];
+  const extraChip = extras.length ?
+    `<span class="no">⚠ ${extras.length} unrequested file(s): ` +
+    `${esc(extras.join(", "))}</span>` : "";
+  el.innerHTML = [
+    specLine,
     ck(g.uses_canvas, "uses &lt;canvas&gt;"),
     ck(g.uses_raf, "animation loop (rAF)"),
     ck((g.external_deps ?? 1) === 0, "no external deps"),
     `<span>${g.size_bytes ?? "?"} bytes · ${g.line_count ?? "?"} lines · ` +
     `${g.inline_js_chars ?? "?"} js chars</span>`,
-  ].join(" · ");
+    extraChip,
+  ].filter(Boolean).join(" · ");
 }
 
 async function renderFinal(arm, runId) {

@@ -200,12 +200,39 @@ def run_tests(ws: Path, timeout: int = 600) -> dict:
 
 
 def greenfield_checks(ws: Path) -> dict:
-    f = Path(ws) / "index.html"
-    if not f.is_file():
-        return {"index_html_exists": False}
+    """Greenfield quality checks on the arm's HTML deliverable.
+
+    target_html: "index.html" when the agent followed the spec, else the
+    first top-level *.html so checks still run on a misnamed deliverable.
+    spec_index_html records whether the name was correct. extra_files lists
+    files new vs base that are NOT index.html (unrequested artifacts).
+    """
+    ws = Path(ws)
+    spec = (ws / "index.html").is_file()
+    target = "index.html" if spec else None
+    if target is None:
+        tops = sorted(p.name for p in ws.glob("*.html") if p.is_file())
+        target = tops[0] if tops else None
+    extra = []
+    base = _base_ref(ws)
+    _git(ws, "add", "-A", "-N")  # intent-to-add so new files appear
+    for p in _git(ws, "diff", "--name-only", "--diff-filter=A",
+                  base).splitlines():
+        p = p.strip()
+        if p and p != "index.html" and not _is_scaffold(p):
+            extra.append(p)
+    out = {
+        "index_html_exists": spec,   # legacy alias of spec_index_html
+        "spec_index_html": spec,
+        "target_html": target,
+        "extra_files": sorted(extra),
+        "extra_files_count": len(extra),
+    }
+    if target is None:
+        return out
+    f = ws / target
     text = f.read_text(encoding="utf-8", errors="replace")
-    return {
-        "index_html_exists": True,
+    out.update({
         "size_bytes": f.stat().st_size,
         "line_count": text.count("\n") + 1,
         "uses_canvas": "<canvas" in text,
@@ -214,7 +241,8 @@ def greenfield_checks(ws: Path) -> dict:
             r'<script[^>]+src=|<link[^>]+href=["\']https?://', text)),
         "inline_js_chars": sum(len(m) for m in re.findall(
             r"<script[^>]*>(.*?)</script>", text, re.S)),
-    }
+    })
+    return out
 
 
 def events_from_lines(lines) -> list[dict]:
@@ -285,8 +313,12 @@ def compute(arm_workspace, mode, events, prompt_result=None,
                     prompt_result = r
                     break
     usage = (prompt_result or {}).get("usage") or {}
+    inp = usage.get("inputTokens")
     m["tokens"] = {
-        "input": usage.get("inputTokens"),
+        "input": inp,
+        # input minus cache hits: the genuinely new context cost
+        "input_uncached": (None if inp is None else max(
+            0, inp - (usage.get("cachedReadTokens") or 0))),
         "output": usage.get("outputTokens"),
         "cached_read": usage.get("cachedReadTokens"),
         "total": usage.get("totalTokens"),
@@ -461,7 +493,9 @@ def compute_all(run_dir, arm, mode, wall_seconds=None) -> dict:
         m["tests"] = run_tests(ws)
     else:
         m["greenfield"] = greenfield_checks(ws)
-        m["greenfield"]["preview_url"] = f"/runs/{Path(run_dir).name}/{arm}/index.html"
+        target = m["greenfield"].get("target_html") or "index.html"
+        m["greenfield"]["preview_url"] = (
+            f"/runs/{Path(run_dir).name}/{arm}/{target}")
     if wall_seconds is not None:
         m["wall_seconds"] = wall_seconds
     fm = m.pop("_final_message", "")
@@ -473,10 +507,16 @@ def compute_all(run_dir, arm, mode, wall_seconds=None) -> dict:
     return m
 
 
+# Dict paths that must NOT be flattened into a.b.c keys: their keys are
+# filenames whose own dots would corrupt the path (diff.files.index.html
+# .added). The UI renders those dicts directly instead.
+OPAQUE_KEYS = frozenset({"diff.files"})
+
+
 def _leaves(d, prefix=""):
     for k, v in (d or {}).items():
         key = f"{prefix}{k}"
-        if isinstance(v, dict):
+        if isinstance(v, dict) and key not in OPAQUE_KEYS:
             yield from _leaves(v, key + ".")
         elif isinstance(v, (int, float)) and not isinstance(v, bool):
             yield key, v

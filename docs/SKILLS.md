@@ -70,6 +70,15 @@ numbers — the timer starts only when the task prompt is sent. Context
 carry-over into the measured turn is unavoidable; it shows up mostly as
 cached-input tokens.
 
+In addition, skilled arms get a short directive appended to the *measured*
+task prompt (after priming, so it is honestly part of the task): skills are
+installed under `.agents/skills/` and the relevant ones must be invoked via
+their slash commands before writing code. The baseline prompt is unchanged.
+This is deliberate — agents like SWE-2 do not reliably auto-invoke the
+skill tool, and "skills are installed and the agent is told to use them"
+is exactly the treatment being measured. It slightly raises skilled-arm
+input tokens by design.
+
 ## How to read the numbers honestly
 
 * Skills **cost input tokens**: the skilled arm reads each relevant `SKILL.md`
