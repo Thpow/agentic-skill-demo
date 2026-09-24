@@ -21,6 +21,9 @@ from .paths import RUNS_DIR
 
 ARM_TIMEOUT = 30 * 60          # per-arm prompt timeout (s)
 FOLLOWUP_TIMEOUT = 120         # /session-stats follow-up
+_TESTS_FORBIDDEN = re.compile(
+    r"\b(?:do not|don't|must not|mustn't|never)\s+(?:run|execute)\s+"
+    r"(?:any\s+)?(?:python|pytest|tests?|test suite)\b", re.I)
 
 # arm name -> skill profile (None = unskilled baseline)
 ARMS = {"baseline": None, "lean": "lean", "full": "full",
@@ -285,7 +288,13 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
             adir = run.artifacts_dir(arm)
             (adir / "diff.patch").write_text(patch, encoding="utf-8")
             if run.data["mode"] == "brownfield":
-                m["tests"] = metrics.run_tests(ws)
+                if _TESTS_FORBIDDEN.search(run.data["prompt"]):
+                    m["tests"] = {
+                        "passed": None, "failed": None, "skipped": None,
+                        "errors": None, "exit_code": None, "not_run": True,
+                        "output_tail": "Tests not run: the prompt prohibited Python or test execution."}
+                else:
+                    m["tests"] = metrics.run_tests(ws)
                 (adir / "tests.txt").write_text(
                     m["tests"].get("output_tail", ""), encoding="utf-8")
             else:

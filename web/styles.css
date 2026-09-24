@@ -163,3 +163,22 @@ table.cmp td .a { color: var(--green); } table.cmp td .d { color: var(--red); }
 .arm-pick .skill-ul { max-height: 140px; overflow: auto; font-size: 11px;
   margin: 4px 0; padding-left: 16px; }
 #scorecards table { width: auto; min-width: 60%; }
+#explorer.four-arm { grid-template-columns: 390px minmax(0, 1fr); }
+#explorer.four-arm .frow { gap: 4px; }
+#explorer.four-arm .frow .nm { flex: 1 1 auto; min-width: 0; }
+#explorer.four-arm .arm-chips { display: flex; flex: 0 0 auto; white-space: nowrap; }
+#explorer.four-arm .chip { margin-left: 2px; padding: 1px 4px; white-space: nowrap; }
+#fv-cols.four-arm {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  overflow: visible !important;
+}
+#fv-cols.four-arm .fv-col { min-width: 0; max-height: 380px; }
+@media (max-width: 1050px) {
+  #explorer.four-arm { grid-template-columns: minmax(0, 1fr); }
+  #explorer.four-arm #tree-list { max-height: 220px; }
+}
+@media (max-width: 700px) {
+  #fv-cols.four-arm { grid-template-columns: minmax(0, 1fr); }
+}

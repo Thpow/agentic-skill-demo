@@ -48,16 +48,18 @@ SOURCES = {
 # Profile-specific skills primed (slash-invoked) before the measured turn.
 ALWAYS_ON = []
 
-# Skilled arm: /ponytail is a real slash command — the ACP server expands
-# it to the SKILL.md content (verified experimentally).
-SKILLED_PRIMING_PROMPTS = {"lean": ["/ponytail"], "full": [], "thrifty": []}
+# Skill slash commands are expanded by the ACP server (verified experimentally).
+SKILLED_PRIMING_PROMPTS = {"lean": ["/caveman lite", "/ponytail"],
+                          "full": [],
+                          "thrifty": ["/caveman wenyan-ultra"]}
 # Baseline is literally no-tooling: no skills installed, no skill nudge,
 # and no priming turns at all.
 BASELINE_PRIMING_PROMPTS: list[str] = []
 
 PROFILES = {
     "brownfield": {
-        "lean": ["ponytail/ponytail", "addyosmani/code-simplification",
+        "lean": ["caveman/caveman", "ponytail/ponytail",
+                 "addyosmani/code-simplification",
                  "superpowers/verification-before-completion"],
         "full": ["superpowers/systematic-debugging",
                  "superpowers/verification-before-completion",
@@ -65,16 +67,17 @@ PROFILES = {
                  "addyosmani/code-review-and-quality",
                  "addyosmani/incremental-implementation",
                  "karpathy/karpathy-guidelines"],
-        "thrifty": ["local/token-thrifty"],
+        "thrifty": ["caveman/caveman", "local/token-thrifty"],
     },
     "greenfield": {
-        "lean": ["ponytail/ponytail", "addyosmani/code-simplification",
+        "lean": ["caveman/caveman", "ponytail/ponytail",
+                 "addyosmani/code-simplification",
                  "anthropic/frontend-design"],
         "full": ["anthropic/frontend-design", "anthropic/algorithmic-art",
                  "addyosmani/frontend-ui-engineering",
                  "superpowers/verification-before-completion",
                  "addyosmani/code-review-and-quality"],
-        "thrifty": ["local/token-thrifty"],
+        "thrifty": ["caveman/caveman", "local/token-thrifty"],
     },
 }
 

@@ -9,7 +9,7 @@ const ARM_LABEL = { baseline: "Nothing", lean: "Principled", full: "Explosive",
   thrifty: "Thrifty", skilled: "Skilled" };
 
 function armState() {
-  return { tools: 0, files: new Set(), startT: null,
+  return { tools: 0, files: new Set(), startT: null, taskDoneAt: null,
     toolsById: {}, paused: false };
 }
 
@@ -277,7 +277,7 @@ function streamEvents(id) {
   const es = new EventSource(`/api/runs/${id}/events`);
   es.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
-    handleEvent(e.arm, e.update, e.phase);
+    handleEvent(e.arm, e.update, e.phase, e.t);
   };
   es.addEventListener("done", () => { es.close(); pollRun(id); });
   es.onerror = () => { /* server closed */ };
@@ -318,10 +318,12 @@ function primingBody(arm) {
   return det.querySelector(".priming-body");
 }
 
-function handleEvent(arm, u, phase) {
+function handleEvent(arm, u, phase, eventTime) {
   if (!u) return;
   if (!state.arms[arm]) ensureArm(arm);
   const a = state.arms[arm];
+  if (phase === "measured" && u.method === "_cognition.ai/agent_stopped")
+    a.taskDoneAt = eventTime ? eventTime * 1000 : Date.now();
   const priming = phase === "priming";
   if (!priming && !a.startT) a.startT = Date.now(); // clock starts at measured
   const tx = priming ? primingBody(arm) : $("tx-" + arm);
@@ -369,9 +371,11 @@ function tickStatus() {
     const s = state.arms[a];
     const el = $("status-" + a);
     if (!s || !s.startT || !el || el.dataset.done) continue;
-    const secs = ((Date.now() - s.startT) / 1000).toFixed(0);
+    const secs = (((s.taskDoneAt || Date.now()) - s.startT) / 1000).toFixed(0);
     el.textContent = `${secs}s · ${s.tools} tool calls · ` +
-      `${s.files.size} files touched · tokens available after completion`;
+      `${s.files.size} files touched` +
+      (s.taskDoneAt ? " · task finished; comparison processing" :
+        " · tokens available after completion");
   }
 }
 
@@ -611,6 +615,7 @@ async function renderResults(run) {
       qual[1].push(["tests.passed", "Tests passed", "higher"],
         ["tests.failed", "Tests failed", "lower"],
         ["tests.errors", "Test errors", "lower"],
+        ["tests.not_run", "Tests skipped by prompt", "na"],
         ["tests.skipped", "Tests skipped", "na"],
         ["tests.new_test_functions", "New test functions", "higher"],
         ["tests.exit_code", "pytest exit code", "na"]);
@@ -684,6 +689,7 @@ const chipLetter = (a) => a === "baseline" ? "B" : a === "skilled" ? "S" :
 async function loadExplorer(run) {
   exp.runId = run.id;
   exp.arms = armOrder(Object.keys(run.arms));
+  $("explorer").classList.toggle("four-arm", exp.arms.length === 4);
   for (const arm of exp.arms) {
     exp.diffs[arm] = await fetch(`/api/runs/${run.id}/${arm}/diff.json`)
       .then(r => r.ok ? r.json() : []);
@@ -723,7 +729,8 @@ function renderTree() {
     }).join("");
     return `<div class="frow ${f.path === exp.sel ? "sel" : ""}" ` +
       `onclick="selectFile('${esc(f.path)}')">` +
-      `<span class="nm">${esc(f.path)}</span><span>${chips}</span></div>`;
+      `<span class="nm">${esc(f.path)}</span>` +
+      `<span class="arm-chips">${chips}</span></div>`;
   }).join("") || "(no files)";
 }
 
@@ -742,10 +749,12 @@ function setTab(t) {
 }
 
 async function renderFileView() {
+  const cols = $("fv-cols");
+  cols.classList.toggle("four-arm", exp.arms.length === 4);
   const f = exp.files.find(x => x.path === exp.sel);
-  if (!f) { $("fv-cols").innerHTML = ""; return; }
+  if (!f) { cols.innerHTML = ""; return; }
   const show = exp.tab === "diff" ? exp.arms.filter(a => f[a]) : exp.arms;
-  $("fv-cols").innerHTML = show.map(a =>
+  cols.innerHTML = show.map(a =>
     `<div class="fv-col" id="fv-${a}" data-arm="${a}">` +
     `<div class="fv-head">${esc(armLabel(a))}</div></div>`).join("") ||
     "(no arm touched this file)";

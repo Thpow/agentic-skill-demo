@@ -15,9 +15,16 @@ class TestProfiles(unittest.TestCase):
                 self.assertTrue(all((skills.SKILLS_DIR / entry / "SKILL.md").is_file()
                                     for entry in entries))
         self.assertEqual(skills._profile_entries("brownfield", "thrifty"),
-                         ["local/token-thrifty"])
+                         ["caveman/caveman", "local/token-thrifty"])
+        self.assertIn("caveman/caveman",
+                      skills._profile_entries("brownfield", "lean"))
         self.assertEqual(skills.SKILLED_PRIMING_PROMPTS,
-                         {"lean": ["/ponytail"], "full": [], "thrifty": []})
+                         {"lean": ["/caveman lite", "/ponytail"],
+                          "full": [],
+                          "thrifty": ["/caveman wenyan-ultra"]})
+        self.assertTrue(runner._TESTS_FORBIDDEN.search("Do not run python"))
+        self.assertTrue(runner._TESTS_FORBIDDEN.search("Don't run pytest"))
+        self.assertFalse(runner._TESTS_FORBIDDEN.search("Do not write tests"))
 
 
 if __name__ == "__main__":
