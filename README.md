@@ -42,9 +42,16 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
 3. The skilled workspace gets `.agents/skills/<name>/` + a generated
    `AGENTS.md`, committed into the `base` tag so they never pollute the diff.
 4. Each arm spawns its own `devin acp --model glm` process
-   (`--permission-mode dangerous`, auto-approved), opens a session, sends the
-   prompt, then a `/session-stats` follow-up for cost data.
-5. Metrics are computed from the raw ACP stream, the git diff vs `base`, and
+   (`--permission-mode dangerous`, auto-approved), opens a session, and gets
+   a **priming phase**: the skilled arm receives `/caveman` + `/ponytail`
+   (slash commands the ACP server expands into the skill content); the
+   baseline arm receives the same number of neutral turns (no
+   format instructions, so they can't leak a reply style). Priming
+   tokens/time/cost are recorded separately (`metrics.priming`) and excluded
+   from the measured numbers — the timer starts with the task prompt.
+5. The measured prompt runs, then a `/session-stats` follow-up for
+   per-request cost data.
+6. Metrics are computed from the raw ACP stream, the git diff vs `base`, and
    (brownfield) a real `pytest` run in the arm's venv.
 
 ## Modes
@@ -59,7 +66,8 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
 
 ## Metrics glossary
 
-Provider-reported (`"source": "provider"`): token counts from
+Provider-reported (`"source": "provider"`): priming usage/cost/seconds in
+`metrics.priming` (excluded from the headline numbers); token counts from
 `session/prompt`'s `result.usage`; cost from per-request `tokenCostUsd` in
 `sessionStats`; `toolCalls/filesChanged/ttft/tokensPerSec/modelLabel` from
 `_cognition.ai/agent_stopped`.

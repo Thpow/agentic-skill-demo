@@ -218,10 +218,11 @@ def greenfield_checks(ws: Path) -> dict:
 
 
 def events_from_lines(lines) -> list[dict]:
-    """Normalize stored event lines to raw JSON-RPC messages.
+    """Normalize stored event lines to {"msg": <rpc>, "phase": str}.
 
-    Accepts {"t":..,"msg":<rpc>} (runner format) and the probe's
-    {"dir":"in"|"result", ...rpc fields} format.
+    Accepts {"t":..,"phase":..,"msg":<rpc>} (runner format), the probe's
+    {"dir":..., ...rpc fields} format, and bare rpc messages. Missing phase
+    defaults to "measured" (legacy files).
     """
     out = []
     for line in lines:
@@ -233,36 +234,56 @@ def events_from_lines(lines) -> list[dict]:
         except json.JSONDecodeError:
             continue
         if "msg" in e:
-            out.append(e["msg"])
+            out.append({"msg": e["msg"], "phase": e.get("phase", "measured")})
         elif "dir" in e:
             m = dict(e)
             m.pop("dir", None)
-            out.append(m)
+            out.append({"msg": m, "phase": "measured"})
+        else:
+            out.append({"msg": e, "phase": e.get("phase", "measured")})
     return out
+
+
+def _split_event(e):
+    """-> (msg, phase). Accepts raw rpc msg or {"msg":..,"phase":..}."""
+    if isinstance(e, dict) and "msg" in e:
+        return e["msg"], e.get("phase", "measured")
+    return e, "measured"
 
 
 def compute(arm_workspace, mode, events, prompt_result=None,
             agent_stopped_stats=None, session_stats=None,
-            followup_request_id=None) -> dict:
+            followup_request_id=None, measured_start_iso=None) -> dict:
     """Compute the metrics dict for one arm.
 
-    events: raw JSON-RPC messages (notifications and/or responses).
-    prompt_result: result of the first session/prompt (has .usage).
-    agent_stopped_stats: params.stats of the first-turn agent_stopped.
+    events: raw JSON-RPC messages, or {"msg", "phase"} pairs. Only the
+    "measured" phase feeds activity/prose/tool metrics; "priming" and
+    "stats" phases are ignored there (priming is reported separately).
+    prompt_result: result of the MEASURED session/prompt (has .usage).
+    agent_stopped_stats: params.stats of the measured-turn agent_stopped.
     session_stats: cognition.ai/sessionStats object (requests w/ tokenCostUsd).
-    followup_request_id: requestId of the /session-stats turn (excluded
-        from cost sum).
+    followup_request_id: requestId of the /session-stats turn.
+    measured_start_iso: ISO timestamp when the measured prompt was sent;
+        cost counts only sessionStats requests created at/after it.
     """
-    events = list(events)
+    events = [_split_event(e) for e in events]
     m: dict = {"source": "provider"}
 
-    # -- tokens from first prompt result --------------------------------
+    # -- tokens from the measured prompt result --------------------------
     if prompt_result is None:
-        for msg in events:
+        for msg, phase in events:
+            if phase != "measured":
+                continue
             r = msg.get("result")
             if isinstance(r, dict) and isinstance(r.get("usage"), dict):
                 prompt_result = r
                 break
+        else:
+            for msg, _ in events:  # legacy: no phases, take first usage
+                r = msg.get("result")
+                if isinstance(r, dict) and isinstance(r.get("usage"), dict):
+                    prompt_result = r
+                    break
     usage = (prompt_result or {}).get("usage") or {}
     m["tokens"] = {
         "input": usage.get("inputTokens"),
@@ -274,20 +295,26 @@ def compute(arm_workspace, mode, events, prompt_result=None,
 
     # -- agent_stopped / session_stats from events if not given ----------
     stopped = []
-    for msg in events:
-        if msg.get("method") == "_cognition.ai/agent_stopped":
-            st = msg.get("params", {}).get("stats") or {}
-            if st:
-                stopped.append(st)
-        # sessionStats embedded in a session/update _meta
+    for msg, phase in events:
+        # sessionStats embedded in a session/update _meta (any phase)
         meta = (msg.get("params", {}).get("update", {}) or {}).get("_meta", {})
         ss = meta.get("cognition.ai/sessionStats")
         if ss and session_stats is None:
             session_stats = ss
+        if msg.get("method") == "_cognition.ai/agent_stopped" \
+                and phase == "measured":
+            st = msg.get("params", {}).get("stats") or {}
+            if st:
+                stopped.append(st)
     if agent_stopped_stats is None and stopped:
         agent_stopped_stats = stopped[0]
-    if followup_request_id is None and len(stopped) > 1:
-        followup_request_id = stopped[-1].get("requestId")
+    if followup_request_id is None:
+        # last agent_stopped overall (stats phase) is the follow-up turn
+        all_stopped = [m.get("params", {}).get("stats") or {}
+                       for m, _ in events
+                       if m.get("method") == "_cognition.ai/agent_stopped"]
+        if len(all_stopped) > len(stopped):
+            followup_request_id = all_stopped[-1].get("requestId")
 
     st = agent_stopped_stats or {}
     m["agent"] = {
@@ -312,6 +339,10 @@ def compute(arm_workspace, mode, events, prompt_result=None,
     for r in reqs:
         if excl and r.get("requestId") == excl:
             continue
+        # only requests belonging to the measured turn
+        if measured_start_iso and r.get("createdAt") \
+                and r["createdAt"] < measured_start_iso:
+            continue
         if r.get("tokenCostUsd") is not None:
             cost = (cost or 0.0) + r["tokenCostUsd"]
     m["cost_usd"] = {"value": cost, "source": "provider"}
@@ -327,7 +358,9 @@ def compute(arm_workspace, mode, events, prompt_result=None,
     first_turn_open = True  # until the first agent_stopped
     skills_consulted: set[str] = set()
     updates = []
-    for msg in events:
+    for msg, phase in events:
+        if phase != "measured":
+            continue
         if msg.get("method") == "_cognition.ai/agent_stopped":
             if first_turn_open:
                 first_turn_open = False
@@ -412,7 +445,15 @@ def compute_all(run_dir, arm, mode, wall_seconds=None) -> dict:
     events = events_from_lines(
         events_file.read_text(encoding="utf-8", errors="replace").splitlines()
         if events_file.is_file() else [])
-    m = compute(ws, mode, events)
+    priming = {}
+    pj = art / "priming.json"
+    if pj.is_file():
+        try:
+            priming = json.loads(pj.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    m = compute(ws, mode, events,
+                measured_start_iso=priming.get("measured_start_iso"))
     m["diff"] = diff_stats(ws)
     (art / "diff.patch").write_text(m["diff"].pop("patch"),
                                     encoding="utf-8")
@@ -458,12 +499,21 @@ def compare(baseline: dict, skilled: dict) -> dict:
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: python -m demo.metrics runs/<id>/<arm> [mode]")
+        print("usage: python -m demo.metrics runs/<id>/<arm> [mode] "
+              "[--write]")
         return 1
-    arm_dir = Path(sys.argv[1])
-    mode = sys.argv[2] if len(sys.argv) > 2 else (
+    write = "--write" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--write"]
+    arm_dir = Path(args[0])
+    mode = args[1] if len(args) > 1 else (
         "greenfield" if not (arm_dir / "tests").is_dir() else "brownfield")
     m = compute_all(arm_dir.parent, arm_dir.name, mode)
+    if write:
+        rj = arm_dir.parent / "run.json"
+        data = json.loads(rj.read_text(encoding="utf-8"))
+        data["arms"][arm_dir.name]["metrics"] = m
+        rj.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(f"wrote metrics -> {rj} [{arm_dir.name}]", file=sys.stderr)
     print(json.dumps(m, indent=2, default=str)[:8000])
     return 0
 

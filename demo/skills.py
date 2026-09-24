@@ -45,23 +45,30 @@ SOURCES = {
                     "skills": ["skills/planning-with-files"]},
 }
 
+# Skills primed (slash-invoked) before the measured turn in EVERY skilled run.
+ALWAYS_ON = ["caveman/caveman", "ponytail/ponytail"]
+
+# Skilled arm: /caveman and /ponytail are real slash commands — the ACP
+# server expands them to the SKILL.md content (verified experimentally).
+SKILLED_PRIMING_PROMPTS = ["/caveman", "/ponytail"]
+# Baseline gets the same NUMBER of neutral priming turns for fairness.
+# These must NOT dictate reply format (an earlier "Reply with exactly:
+# ready" leaked into the measured turn's final message).
+BASELINE_PRIMING_PROMPTS = [
+    "Hello. You will receive a coding task next; confirm you are ready.",
+    "Acknowledged?"]
+
 PROFILES = {
     "brownfield": {
-        "lean": ["caveman/caveman", "ponytail/ponytail", "ponytail/ponytail-review",
-                 "karpathy/karpathy-guidelines",
-                 "superpowers/systematic-debugging",
+        "lean": ["karpathy/karpathy-guidelines",
                  "superpowers/verification-before-completion",
                  "addyosmani/code-simplification",
-                 "addyosmani/incremental-implementation",
-                 "addyosmani/test-driven-development",
-                 "planning/planning-with-files"],
+                 "addyosmani/test-driven-development"],
         "full": "__ALL_EXCEPT_ANTHROPIC__",
     },
     "greenfield": {
-        "lean": ["caveman/caveman", "ponytail/ponytail",
-                 "karpathy/karpathy-guidelines",
-                 "anthropic/frontend-design", "anthropic/algorithmic-art",
-                 "addyosmani/frontend-ui-engineering"],
+        "lean": ["karpathy/karpathy-guidelines",
+                 "anthropic/frontend-design", "anthropic/algorithmic-art"],
         "full": "__ALL__",
     },
 }
@@ -71,6 +78,7 @@ AGENTS_MD_HEADER = (
     "of every skill relevant to the task and follow them; in particular: "
     "caveman (terse replies), ponytail (minimal code, YAGNI), "
     "karpathy-guidelines (think first, surgical changes, verify).\n"
+    "caveman and ponytail are ALWAYS active in this workspace.\n"
 )
 
 
@@ -165,13 +173,20 @@ def load_manifest(skills_dir: Path = SKILLS_DIR) -> list[dict]:
 
 def _profile_entries(mode: str, profile: str,
                      skills_dir: Path = SKILLS_DIR) -> list[str]:
+    """Always-on skills first, then profile entries, deduped."""
     spec = PROFILES[mode][profile]
     if spec == "__ALL__":
-        return [f"{m['source']}/{m['skill']}" for m in load_manifest(skills_dir)]
-    if spec == "__ALL_EXCEPT_ANTHROPIC__":
-        return [f"{m['source']}/{m['skill']}" for m in load_manifest(skills_dir)
+        rest = [f"{m['source']}/{m['skill']}" for m in load_manifest(skills_dir)]
+    elif spec == "__ALL_EXCEPT_ANTHROPIC__":
+        rest = [f"{m['source']}/{m['skill']}" for m in load_manifest(skills_dir)
                 if m["source"] != "anthropic"]
-    return list(spec)
+    else:
+        rest = list(spec)
+    out = []
+    for e in [*ALWAYS_ON, *rest]:
+        if e not in out:
+            out.append(e)
+    return out
 
 
 def _fix_skill_name(skill_dir: Path) -> None:

@@ -273,6 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                         msg = e["msg"] or {}
                         payload = {
                             "arm": e["arm"], "t": e["t"],
+                            "phase": e.get("phase", "measured"),
                             "update": (msg.get("params", {}) or {}).get(
                                 "update") or {"method": msg.get("method"),
                                               "params": msg.get("params")},

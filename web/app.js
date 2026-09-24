@@ -164,7 +164,7 @@ function streamEvents(id) {
   const es = new EventSource(`/api/runs/${id}/events`);
   es.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
-    handleEvent(e.arm, e.update);
+    handleEvent(e.arm, e.update, e.phase);
   };
   es.addEventListener("done", () => { es.close(); pollRun(id); });
   es.onerror = () => { /* server closed */ };
@@ -189,11 +189,25 @@ async function pollRun(id) {
 const KIND_ICON = { read: "📄", edit: "✏️", execute: "⚙️", search: "🔍",
   think: "💭", other: "🔧" };
 
-function handleEvent(arm, u) {
+function primingBody(arm) {
+  const tx = $("tx-" + arm);
+  let det = tx.querySelector("details.priming");
+  if (!det) {
+    det = document.createElement("details");
+    det.className = "priming";
+    det.innerHTML = "<summary>Priming (not measured)</summary>" +
+      "<div class='priming-body'></div>";
+    tx.prepend(det);
+  }
+  return det.querySelector(".priming-body");
+}
+
+function handleEvent(arm, u, phase) {
   if (!u) return;
   const a = state.arms[arm];
-  if (!a.startT) a.startT = Date.now();
-  const tx = $("tx-" + arm);
+  const priming = phase === "priming";
+  if (!priming && !a.startT) a.startT = Date.now(); // clock starts at measured
+  const tx = priming ? primingBody(arm) : $("tx-" + arm);
   const kind = u.sessionUpdate;
   if (kind === "agent_message_chunk" && u.content?.type === "text") {
     appendText(tx, u.content.text, "msg");
@@ -345,6 +359,21 @@ async function renderResults(run) {
     }
     return card(label, c.baseline, c.skilled, c.delta, dir);
   }).join("");
+
+  // priming row (excluded from the measured numbers above)
+  const prim = ["baseline", "skilled"].map(a => {
+    const p = (run.arms[a].metrics || {}).priming;
+    if (!p) return `${a}: —`;
+    const t = p.tokens || {};
+    return `${a}: ${(p.skills_activated || []).join("+") || "neutral"} — ` +
+      `${t.total ?? "?"} tok (in ${t.input ?? "?"}/out ${t.output ?? "?"}), ` +
+      `$${p.cost_usd == null ? "?" : p.cost_usd.toFixed(4)}, ` +
+      `${p.seconds ?? "?"}s`;
+  }).join(" &nbsp;·&nbsp; ");
+  $("priming-row")?.remove();
+  $("scorecards").insertAdjacentHTML("afterend",
+    `<div id="priming-row" class="note" style="border-left-color:var(--dim)">` +
+    `<b>Priming (excluded from the numbers above):</b> ${prim}</div>`);
 
   // full compare table
   let rows = "<tr><th>metric</th><th>baseline</th><th>skilled</th><th>Δ</th><th>%</th></tr>";

@@ -45,10 +45,30 @@ refreshed by `python install.py` / `demo.skills.fetch_all()`.
 
 ## Profiles
 
-| Mode | Lean (recommended for demos) | Full |
+| Mode | Lean (optimized: fewer tokens, precise diffs) | Full (kitchen sink) |
 |---|---|---|
-| brownfield (CommonCare) | caveman, ponytail, ponytail-review, karpathy-guidelines, systematic-debugging, verification-before-completion, code-simplification, incremental-implementation, test-driven-development (addyosmani), planning-with-files | every vendored skill except `anthropic/*` |
-| greenfield (canvas) | caveman, ponytail, karpathy-guidelines, frontend-design, algorithmic-art, frontend-ui-engineering | every vendored skill |
+| brownfield (CommonCare) | caveman, ponytail, karpathy-guidelines, verification-before-completion, code-simplification, test-driven-development (addyosmani) | every vendored skill except `anthropic/*` |
+| greenfield (canvas) | caveman, ponytail, karpathy-guidelines, frontend-design, algorithmic-art | every vendored skill |
+
+Lean was re-tuned for the demo's goal (skills reduce tokens and sharpen
+diffs): `ponytail-review`, `systematic-debugging`,
+`incremental-implementation`, `planning-with-files` and
+`frontend-ui-engineering` were moved to Full — each costs extra reads or
+plan-file tokens without proven payoff here.
+
+## Always-on priming
+
+`caveman` and `ponytail` are *primed* before the measured turn in every
+skilled run: the runner sends `/caveman` then `/ponytail` as real slash
+commands (the ACP server expands them to the SKILL.md content in context).
+The baseline arm gets the same number of neutral priming turns
+("confirm you are ready" / "Acknowledged?") for symmetry — deliberately
+not phrased as an output-format instruction, so they don't leak a reply
+style into the measured turn. Priming tokens, cost and seconds
+are recorded separately (`metrics.priming`) and excluded from all measured
+numbers — the timer starts only when the task prompt is sent. Context
+carry-over into the measured turn is unavoidable; it shows up mostly as
+cached-input tokens.
 
 ## How to read the numbers honestly
 

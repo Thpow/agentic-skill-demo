@@ -142,6 +142,63 @@ class TestComputeFromEvents(unittest.TestCase):
         self.assertEqual(m["activity"]["tool_calls_by_kind"]["skill"], 1)
         self.assertEqual(m["activity"]["skills_consulted_count"], 3)
 
+    def test_phases(self):
+        """Priming-phase usage/prose excluded; measured phase counted."""
+        def ev(phase, msg):
+            return {"phase": phase, "msg": msg}
+
+        events = [
+            # priming turn: prose + skill call + thought that must not count
+            ev("priming", {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Caveman full. Ready."}}}}),
+            ev("priming", {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "thinking..."}}}}),
+            ev("priming", {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "tool_call", "kind": "read",
+                "title": "Invoked skill caveman",
+                "rawInput": {"skill": "caveman"}}}}),
+            ev("priming", {"method": "_cognition.ai/agent_stopped",
+                           "params": {"stats": {"toolCalls": 99,
+                                                "requestId": "p1"}}}),
+            ev("priming", {"result": {"stopReason": "end_turn", "usage": {
+                "totalTokens": 13000, "inputTokens": 12900,
+                "outputTokens": 100}}}),
+            # measured turn
+            ev("measured", {"method": "session/update", "params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "done here"}}}}),
+            ev("measured", {"method": "_cognition.ai/agent_stopped",
+                            "params": {"stats": {"toolCalls": 2,
+                                                 "requestId": "m1"}}}),
+            ev("measured", {"result": {"stopReason": "end_turn", "usage": {
+                "totalTokens": 500, "inputTokens": 400,
+                "outputTokens": 100}}}),
+            # stats follow-up
+            ev("stats", {"method": "_cognition.ai/agent_stopped",
+                         "params": {"stats": {"toolCalls": 0,
+                                              "requestId": "s1"}}}),
+        ]
+        ss = {"requests": [
+            {"requestId": "p1", "createdAt": "2026-01-01T00:00:01+00:00",
+             "tokenCostUsd": 0.05},
+            {"requestId": "m1", "createdAt": "2026-01-01T00:01:00+00:00",
+             "tokenCostUsd": 0.10},
+        ]}
+        m = metrics.compute(Path("."), "greenfield", events,
+                            session_stats=ss,
+                            measured_start_iso="2026-01-01T00:00:30+00:00")
+        self.assertEqual(m["tokens"]["total"], 500)   # measured, not priming
+        self.assertEqual(m["agent"]["tool_calls"], 2)  # measured agent_stopped
+        self.assertAlmostEqual(m["cost_usd"]["value"], 0.10)  # priming excluded
+        self.assertEqual(m["activity"]["message_words"], 2)    # "done here"
+        self.assertEqual(m["activity"]["message_chars"], 9)
+        self.assertEqual(m["activity"]["thought_chars"], 0)   # priming only
+        self.assertEqual(m["activity"]["tool_calls_total"], 0)  # skill call was priming
+        self.assertEqual(m["activity"]["skills_consulted"], [])
+        self.assertEqual(m["_final_message"], "done here")
+
 
 if __name__ == "__main__":
     unittest.main()

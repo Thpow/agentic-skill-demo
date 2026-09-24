@@ -132,3 +132,7 @@ button.small { font-size: 11px; padding: 2px 8px; }
 .note { font-size: 12px; color: var(--dim); border-left: 3px solid var(--accent);
   padding: 6px 12px; background: var(--panel2); border-radius: 0 6px 6px 0; }
 .consulted { color: var(--green); }
+
+details.priming { margin-bottom: 8px; }
+details.priming summary { color: var(--dim); font-size: 11px; cursor: pointer; }
+.priming-body { opacity: .65; font-size: 12px; border-left: 2px solid var(--border); padding-left: 8px; }

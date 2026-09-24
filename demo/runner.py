@@ -5,7 +5,7 @@ import os
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import integrity, metrics, skills, workspace
@@ -44,6 +44,7 @@ class Run:
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "mode": mode, "profile": profile, "prompt": prompt,
             "model": model, "status": "preparing",
+            "priming": {"baseline": [], "skilled": []},
             "arms": {"baseline": ArmState(), "skilled": ArmState()},
         }
         self.events: list[dict] = []          # for SSE replay
@@ -67,15 +68,16 @@ class Run:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def emit(self, arm: str, msg: dict):
-        e = {"t": time.time(), "arm": arm, "msg": msg}
+    def emit(self, arm: str, msg: dict, phase: str = "measured"):
+        e = {"t": time.time(), "arm": arm, "phase": phase, "msg": msg}
         with self.cond:
             self.events.append(e)
             self.cond.notify_all()
         try:
             f = self.artifacts_dir(arm) / "events.jsonl"
             with f.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"t": e["t"], "msg": msg}) + "\n")
+                fh.write(json.dumps(
+                    {"t": e["t"], "phase": phase, "msg": msg}) + "\n")
         except OSError:
             pass
 
@@ -129,18 +131,32 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
     prompt_result = None
     followup_rid = None
 
+    phase = "priming"
+
     def on_msg(msg):
-        events.append(msg)
-        run.emit(arm, msg)
+        events.append({"msg": msg, "phase": phase})
+        run.emit(arm, msg, phase)
         _update_live(st, msg)
         nonlocal agent_stopped_stats, session_stats
         if msg.get("method") == "_cognition.ai/agent_stopped" \
-                and agent_stopped_stats is None:
+                and phase == "measured" and agent_stopped_stats is None:
             agent_stopped_stats = msg.get("params", {}).get("stats")
         meta = (msg.get("params", {}).get("update", {}) or {}).get("_meta", {})
         ss = meta.get("cognition.ai/sessionStats")
         if ss:
             session_stats = ss
+
+    primed = (skills.SKILLED_PRIMING_PROMPTS if arm == "skilled"
+              else skills.BASELINE_PRIMING_PROMPTS)
+    run.data["priming"][arm] = primed
+    priming = {"prompts": primed,
+               "tokens": {"input": 0, "output": 0, "cached": 0, "total": 0},
+               "cost_usd": None, "seconds": 0.0,
+               "skills_activated": (["caveman", "ponytail"]
+                                    if arm == "skilled" else []),
+               "source": "provider"}
+    measured_start = measured_iso = None
+    wall = 0.0
 
     client = AcpClient(exe, run.data["model"], api_key, cwd=str(ws),
                        client_name=f"skill-demo-{arm}",
@@ -152,15 +168,40 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         run.save()
         # capture every notification (handler stays registered whole run)
         client._notification_handlers.append(on_msg)
+
+        # ---- priming phase (excluded from all measured metrics) ----
+        t_prime = time.time()
+        for p in primed:
+            r = client.prompt(st["session_id"], p, timeout=FOLLOWUP_TIMEOUT)
+            run.emit(arm, {"result": r["raw"]}, phase)
+            u = (r["raw"] or {}).get("usage") or {}
+            for src, dst in (("inputTokens", "input"),
+                             ("outputTokens", "output"),
+                             ("cachedReadTokens", "cached"),
+                             ("totalTokens", "total")):
+                priming["tokens"][dst] += u.get(src) or 0
+        priming["seconds"] = round(time.time() - t_prime, 1)
+
+        # ---- measured phase ----
+        phase = "measured"
+        measured_start = time.time()
+        measured_iso = datetime.now(timezone.utc).isoformat()
         res = client.prompt(st["session_id"], run.data["prompt"],
                             timeout=timeout)
+        wall = time.time() - measured_start
+        run.emit(arm, {"result": res["raw"]}, phase)
         prompt_result = res["raw"]
         st["stop_reason"] = res["stopReason"]
+
+        # ---- stats follow-up (excluded) ----
+        phase = "stats"
         if not run.cancelled:
             try:
                 res2 = client.prompt(st["session_id"], "/session-stats",
                                      timeout=FOLLOWUP_TIMEOUT)
-                for m in events[::-1]:
+                run.emit(arm, {"result": res2["raw"]}, phase)
+                for e in events[::-1]:
+                    m = e["msg"]
                     if m.get("method") == "_cognition.ai/agent_stopped":
                         followup_rid = (m.get("params", {}).get("stats") or {}
                                         ).get("requestId")
@@ -178,11 +219,25 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
             pass
         run.clients.pop(arm, None)
         st["finished_at"] = time.time()
-        wall = st["finished_at"] - (st["started_at"] or st["finished_at"])
         try:
+            adir = run.artifacts_dir(arm)
+            (adir / "priming.json").write_text(json.dumps({
+                "prompts": primed,
+                "measured_start_iso": measured_iso}), encoding="utf-8")
+            # split sessionStats requests into priming vs measured by time
+            reqs = (session_stats or {}).get("requests") or []
+            prim_cost = None
+            for r in reqs:
+                ca = r.get("createdAt", "")
+                if measured_iso and ca and ca < measured_iso \
+                        and r.get("tokenCostUsd") is not None:
+                    prim_cost = (prim_cost or 0.0) + r["tokenCostUsd"]
+            priming["cost_usd"] = prim_cost
             m = metrics.compute(
                 ws, run.data["mode"], events, prompt_result,
-                agent_stopped_stats, session_stats, followup_rid)
+                agent_stopped_stats, session_stats, followup_rid,
+                measured_start_iso=measured_iso)
+            m["priming"] = priming
             m["wall_seconds"] = round(wall, 1)
             m["diff"] = metrics.diff_stats(ws)
             patch = m["diff"].pop("patch", "")
@@ -321,6 +376,7 @@ def get_run(run_id: str) -> Run | None:
                     try:
                         e = json.loads(line)
                         run.events.append({"t": e.get("t"), "arm": arm,
+                                           "phase": e.get("phase", "measured"),
                                            "msg": e.get("msg")})
                     except json.JSONDecodeError:
                         pass
