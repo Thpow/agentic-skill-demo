@@ -9,6 +9,7 @@ import webbrowser
 
 from demo import auth, devin_cli, skills
 from demo.paths import EXAMPLE_DIR, SKILLS_DIR, VENV_DIR
+from demo.toolchain import ensure_tools_on_path
 
 
 def checklist() -> bool:
@@ -40,6 +41,8 @@ def main() -> int:
     args = ap.parse_args()
 
     print("Agentic Skill Demo\n")
+    for d in ensure_tools_on_path():
+        print(f"PATH += {d}")
     if not checklist():
         print("\nEnvironment check failed — run install.py and fix the above.")
         return 1

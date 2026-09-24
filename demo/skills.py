@@ -51,12 +51,9 @@ ALWAYS_ON = ["caveman/caveman", "ponytail/ponytail"]
 # Skilled arm: /caveman and /ponytail are real slash commands — the ACP
 # server expands them to the SKILL.md content (verified experimentally).
 SKILLED_PRIMING_PROMPTS = ["/caveman", "/ponytail"]
-# Baseline gets the same NUMBER of neutral priming turns for fairness.
-# These must NOT dictate reply format (an earlier "Reply with exactly:
-# ready" leaked into the measured turn's final message).
-BASELINE_PRIMING_PROMPTS = [
-    "Hello. You will receive a coding task next; confirm you are ready.",
-    "Acknowledged?"]
+# Baseline is literally no-tooling: no skills installed, no skill nudge,
+# and no priming turns at all.
+BASELINE_PRIMING_PROMPTS: list[str] = []
 
 PROFILES = {
     "brownfield": {

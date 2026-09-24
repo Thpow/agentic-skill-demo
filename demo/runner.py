@@ -67,10 +67,28 @@ class Run:
     def save(self):
         self.dir.mkdir(parents=True, exist_ok=True)
         body = json.dumps(self.data, indent=2, default=str)
+        dst = self.dir / "run.json"
         with _LOCK:
             tmp = self.dir / f"run.json.{threading.get_ident()}.tmp"
             tmp.write_text(body, encoding="utf-8")
-            os.replace(tmp, self.dir / "run.json")
+            for attempt in range(10):
+                try:
+                    os.replace(tmp, dst)
+                    break
+                except OSError:
+                    time.sleep(0.1 * (attempt + 1))
+            else:
+                # Windows: OneDrive/AV/indexer can pin the destination, so
+                # the rename keeps failing — fall back to a plain
+                # overwrite. A status file must never crash an arm.
+                try:
+                    dst.write_text(body, encoding="utf-8")
+                except OSError:
+                    pass
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def artifacts_dir(self, arm: str) -> Path:
         """Telemetry lives OUTSIDE the agent workspace."""

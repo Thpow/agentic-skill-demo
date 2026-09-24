@@ -12,7 +12,9 @@ import logging
 import os
 import queue
 import re as _re
+import shutil
 import subprocess
+import sys
 import threading
 from typing import Any
 
@@ -88,8 +90,18 @@ class AcpClient:
         self._initialized = False
         self._init_result: dict = {}
         self._notification_handlers: list = []
-        self._request_handlers: dict[str, Any] = {}
         self._stderr_lines: list[str] = []
+        self._write_lock = threading.Lock()
+        self._terminals: dict[str, "_Terminal"] = {}
+        self._term_seq = 0
+        self._request_handlers: dict[str, Any] = {
+            "session/request_permission": self._h_request_permission,
+            "terminal/create": self._h_terminal_create,
+            "terminal/output": self._h_terminal_output,
+            "terminal/kill": self._h_terminal_kill,
+            "terminal/release": self._h_terminal_release,
+            "terminal/wait_for_exit": self._h_terminal_wait,
+        }
         self._dead = False
         self._crash_lock = threading.Lock()
         self._crash_exc: AcpProcessCrashed | None = None
@@ -142,6 +154,12 @@ class AcpClient:
                 except Exception:
                     pass
             self._proc = None
+        for t in list(self._terminals.values()):
+            try:
+                t.kill()
+            except Exception:
+                pass
+        self._terminals.clear()
 
     def __enter__(self):
         self.start()
@@ -187,8 +205,9 @@ class AcpClient:
 
         def _write() -> None:
             try:
-                proc.stdin.write(data)
-                proc.stdin.flush()
+                with self._write_lock:
+                    proc.stdin.write(data)
+                    proc.stdin.flush()
                 result_q.put(None)
             except (BrokenPipeError, OSError, ValueError) as e:
                 result_q.put(AcpTransportError(f"Failed to write to ACP stdin: {e}"))
@@ -281,24 +300,78 @@ class AcpClient:
         if rid is None:
             return
         handler = self._request_handlers.get(method)
-        if handler:
+        if handler is None and "permission" in method:
+            handler = self._h_request_permission
+        if handler is not None:
+            # Handlers may block (terminal/wait_for_exit) — never on the
+            # reader thread, or the whole session stalls.
+            threading.Thread(target=self._serve_request,
+                             args=(handler, msg, rid), daemon=True).start()
+            return
+        try:
+            self._send({"jsonrpc": "2.0", "id": rid, "result": {}})
+        except Exception:
+            pass
+
+    def _serve_request(self, handler, msg: dict, rid) -> None:
+        try:
+            result = handler(msg.get("params", {}))
+            self._send({"jsonrpc": "2.0", "id": rid, "result": result})
+        except Exception as e:
             try:
-                result = handler(msg.get("params", {}))
-                self._send({"jsonrpc": "2.0", "id": rid, "result": result})
-            except Exception as e:
-                try:
-                    self._send({"jsonrpc": "2.0", "id": rid,
-                                "error": {"code": -1, "message": str(e)}})
-                except Exception:
-                    pass
-        else:
-            try:
-                if "permission" in method:
-                    self._send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "allow"}})
-                else:
-                    self._send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                self._send({"jsonrpc": "2.0", "id": rid,
+                            "error": {"code": -1, "message": str(e)}})
             except Exception:
                 pass
+
+    # -- server -> client request handlers -------------------------------
+    def _h_request_permission(self, params: dict) -> dict:
+        """Auto-approve: pick an allow option, spec-shaped response."""
+        options = params.get("options") or []
+        # allow_once first — allow_always can persist a grant file into the
+        # workspace, which would pollute the arm's diff.
+        for kind in ("allow_once", "allow_always"):
+            for o in options:
+                if o.get("kind") == kind:
+                    return {"outcome": {"outcome": "selected",
+                                        "optionId": o["optionId"]}}
+        for o in options:  # fallback: anything that reads like an allow
+            text = f"{o.get('kind', '')} {o.get('name', '')}".lower()
+            if "allow" in text or "yes" in text or "approve" in text:
+                return {"outcome": {"outcome": "selected",
+                                    "optionId": o["optionId"]}}
+        return {"outcome": {"outcome": "cancelled"}}
+
+    def _term(self, params: dict) -> "_Terminal":
+        t = self._terminals.get(params.get("terminalId", ""))
+        if t is None:
+            raise AcpError(f"unknown terminalId: {params.get('terminalId')!r}")
+        return t
+
+    def _h_terminal_create(self, params: dict) -> dict:
+        self._term_seq += 1
+        tid = f"term_{self._term_seq}"
+        base = os.environ.copy()
+        base.update(self.extra_env)
+        self._terminals[tid] = _Terminal(params, base)
+        return {"terminalId": tid}
+
+    def _h_terminal_output(self, params: dict) -> dict:
+        return self._term(params).output()
+
+    def _h_terminal_wait(self, params: dict) -> dict:
+        rc = self._term(params).proc.wait()
+        return {"exitCode": rc, "signal": None}
+
+    def _h_terminal_kill(self, params: dict) -> dict:
+        self._term(params).kill()
+        return {}
+
+    def _h_terminal_release(self, params: dict) -> dict:
+        t = self._terminals.pop(params.get("terminalId", ""), None)
+        if t is not None:
+            t.kill()
+        return {}
 
     def call(self, method: str, params: dict | None = None, timeout: int = 1800) -> Any:
         with self._crash_lock:
@@ -351,7 +424,7 @@ class AcpClient:
             "protocolVersion": 1,
             "clientCapabilities": {
                 "fs": {"readTextFile": False, "writeTextFile": False},
-                "terminal": False,
+                "terminal": True,
             },
             "clientInfo": {
                 "name": self.client_name,
@@ -435,3 +508,109 @@ class AcpClient:
 
     def get_stderr(self) -> list[str]:
         return list(self._stderr_lines)
+
+
+# Verb-Noun cmdlet patterns + $_ pipelines => run through PowerShell.
+_POWERSHELL_RE = _re.compile(
+    r"(\$_|\b(Get|Set|New|Remove|Test|Invoke|Select|Where|ForEach|Write|"
+    r"Start|Stop|Read|Copy|Move|Rename|Measure|Compare|Resolve|ConvertTo|"
+    r"ConvertFrom|Out|Export|Import|Add|Clear|Push|Pop|Enter|Exit|Format|"
+    r"Group|Sort|Split|Join|Wait|Debug|Trace|Update|Enable|Disable|Register|"
+    r"Unregister|Show|Restart|Suspend|Resume|Mount|Dismount|Expand|Compress|"
+    r"Grant|Install|Uninstall|Merge|Optimize|Ping|Protect|Unprotect|Publish|"
+    r"Unpublish|Receive|Send|Redo|Undo|Repair|Request|Reset|Resize|Restore|"
+    r"Revoke|Save|Search|Skip|Step|Submit|Switch|Sync|Tee|Unblock|Unlock|"
+    r"Use|Watch|Connect|Disconnect|Checkpoint|Complete|Confirm|Deny|Block|"
+    r"Approve|Assert|Backup|Build|Deploy|Find|Hide|Initialize|Limit|Lock|"
+    r"Open|Close|Edit)-\w)",
+    _re.IGNORECASE)
+
+
+def _argv_for(params: dict) -> list:
+    """Turn a terminal/create request into an argv list.
+
+    ``command`` arrives as a full command line (e.g. "echo hi",
+    "find . | head") with no args — it needs a shell to parse pipes,
+    redirects and && chains. PowerShell-looking strings go to
+    powershell.exe; everything else gets bash (Git Bash) or cmd.
+    """
+    cmd = params["command"]
+    args = params.get("args") or []
+    if args:
+        return [cmd, *args]
+    if _POWERSHELL_RE.search(cmd):
+        return ["powershell", "-NoProfile", "-NonInteractive",
+                "-Command", cmd]
+    bash = shutil.which("bash")
+    if bash and "system32" not in bash.lower() \
+            and "windowsapps" not in bash.lower():
+        return [bash, "-c", cmd]
+    return ["cmd", "/c", cmd]
+
+
+class _Terminal:
+    """One client-side terminal backing the ACP terminal/* methods.
+
+    Runs the command detached (no PTY), merges stderr into stdout, and
+    retains the last ``outputByteLimit`` bytes of output.
+    """
+
+    def __init__(self, params: dict, base_env: dict):
+        env = dict(base_env)
+        for v in params.get("env") or []:
+            if isinstance(v, dict) and v.get("name") is not None:
+                env[str(v["name"])] = str(v.get("value", ""))
+            elif isinstance(v, str) and "=" in v:
+                k, _, val = v.partition("=")
+                env[k] = val
+        self.limit = int(params.get("outputByteLimit") or 0)
+        self.proc = subprocess.Popen(
+            _argv_for(params),
+            cwd=params.get("cwd") or None,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        self.buf = bytearray()
+        self.truncated = False
+        self._lock = threading.Lock()
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                chunk = self.proc.stdout.read(65536)
+                if not chunk:
+                    break
+                with self._lock:
+                    self.buf.extend(chunk)
+                    if self.limit and len(self.buf) > self.limit:
+                        del self.buf[:len(self.buf) - self.limit]
+                        self.truncated = True
+        except Exception:
+            pass
+
+    def output(self) -> dict:
+        with self._lock:
+            text = bytes(self.buf).decode("utf-8", errors="replace")
+            truncated = self.truncated
+        # dropped bytes may have cut a UTF-8 sequence mid-character
+        if truncated and text.startswith("�"):
+            text = text[1:]
+        res = {"output": text, "truncated": truncated}
+        rc = self.proc.poll()
+        if rc is not None:
+            res["exitStatus"] = {"exitCode": rc, "signal": None}
+        return res
+
+    def kill(self) -> None:
+        try:
+            if sys.platform == "win32":
+                # proc.kill() leaves child processes behind; take the tree
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid),
+                                "/T", "/F"], capture_output=True)
+            else:
+                self.proc.kill()
+        except Exception:
+            pass

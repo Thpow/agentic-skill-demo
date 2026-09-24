@@ -10,6 +10,7 @@ from pathlib import Path
 
 from demo import auth, devin_cli, integrity, skills
 from demo.paths import EXAMPLE_DIR, SKILLS_DIR, VENV_DIR
+from demo.toolchain import ensure_tools_on_path
 
 
 def check(label, ok, hint=""):
@@ -51,6 +52,8 @@ def main() -> int:
                          "(WARNING: hides tampering)")
     args = ap.parse_args()
 
+    for d in ensure_tools_on_path():
+        print(f"PATH += {d}")
     if not checklist():
         print("\nFix the FAIL items above and re-run install.py")
         return 1
