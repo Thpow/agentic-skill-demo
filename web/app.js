@@ -1,15 +1,15 @@
 /* Agentic Skill Demo UI — N arms (baseline / lean / full / …) */
 const $ = (id) => document.getElementById(id);
 const state = { mode: "brownfield", config: null, runId: null,
-  arms: {}, selArms: new Set(["baseline", "lean", "full"]),
+  arms: {}, selArms: new Set(["baseline", "lean", "full", "thrifty"]),
   pollTimer: null };
 
-const ARM_PREF = ["baseline", "lean", "full", "skilled"];
-const ARM_LABEL = { baseline: "Baseline", lean: "Lean", full: "Full",
-  skilled: "Skilled" };
+const ARM_PREF = ["baseline", "lean", "full", "thrifty", "skilled"];
+const ARM_LABEL = { baseline: "Nothing", lean: "Principled", full: "Explosive",
+  thrifty: "Thrifty", skilled: "Skilled" };
 
 function armState() {
-  return { tools: 0, files: new Set(), tokens: {}, startT: null,
+  return { tools: 0, files: new Set(), startT: null,
     toolsById: {}, paused: false };
 }
 
@@ -162,7 +162,7 @@ function bindToggles() {
 function renderArmPicker() {
   const box = $("arm-picker");
   const arms = (state.config && state.config.arms) ||
-    { baseline: null, lean: "lean", full: "full" };
+    { baseline: null, lean: "lean", full: "full", thrifty: "thrifty" };
   const profiles = (state.config.profiles || {})[state.mode] || {};
   box.innerHTML = armOrder(Object.keys(arms)).map(a => {
     const prof = arms[a];
@@ -349,11 +349,6 @@ function handleEvent(arm, u, phase) {
       el.textContent = u.status === "completed" ? "✓" :
         u.status === "failed" ? "✗" : u.status || "…";
     }
-  } else if (kind === "usage_update") {
-    const m = u._meta || {};
-    a.tokens = { input: m["cognition.ai/inputTokens"],
-      output: m["cognition.ai/outputTokens"],
-      cached: m["cognition.ai/cachedReadTokens"] };
   }
   if (!a.paused) tx.scrollTop = tx.scrollHeight;
 }
@@ -375,10 +370,8 @@ function tickStatus() {
     const el = $("status-" + a);
     if (!s || !s.startT || !el || el.dataset.done) continue;
     const secs = ((Date.now() - s.startT) / 1000).toFixed(0);
-    const t = s.tokens;
     el.textContent = `${secs}s · ${s.tools} tool calls · ` +
-      `in ${t.input ?? "?"} / out ${t.output ?? "?"} / cached ${t.cached ?? "?"} tok · ` +
-      `${s.files.size} files touched`;
+      `${s.files.size} files touched · tokens available after completion`;
   }
 }
 
@@ -389,7 +382,7 @@ function renderStatus(arm, st) {
     el.dataset.done = "1";
     const m = st.metrics || {};
     el.textContent = `${st.status}${st.error ? ": " + st.error : ""} · ` +
-      `${m.wall_seconds ?? "?"}s · ${m.tokens?.total ?? "?"} total tok · ` +
+      `${m.wall_seconds ?? "?"}s · ${val(m, "tokens.total") ?? "—"} total tok · ` +
       `$${fmt(m.cost_usd?.value)} · ` +
       `${m.diff?.files_changed ?? "?"} files changed`;
     if (st.status === "error" && st.error) {
@@ -406,7 +399,7 @@ function renderStatus(arm, st) {
 
 /* ---------------- results ---------------- */
 const HEADLINE = [
-  ["tokens.input", "Input tokens", "na"],
+  ["tokens.input", "Input tokens (incl. cache)", "na"],
   ["tokens.input_uncached", "Input tokens (non-cached)", "lower"],
   ["tokens.output", "Output tokens", "lower"],
   ["tokens.cached_read", "Cached tokens", "na"],
@@ -423,7 +416,7 @@ const HEADLINE = [
 
 const BREAKDOWN = [
   ["Tokens", [
-    ["tokens.input", "Input tokens", "na"],
+    ["tokens.input", "Input tokens (incl. cache)", "na"],
     ["tokens.input_uncached", "Input tokens (non-cached)", "lower"],
     ["tokens.output", "Output tokens", "lower"],
     ["tokens.cached_read", "Cached (input) tokens", "na"],
@@ -465,15 +458,13 @@ const BREAKDOWN = [
     ["priming.seconds", "Priming seconds", "na"]]],
 ];
 
-const HONEST_NOTE = "How to read this honestly: skills cost input tokens — " +
-  "the skilled arms read each relevant SKILL.md before working (see " +
-  "'skills consulted'). What they save is output tokens, code volume, and " +
-  "prose. On brownfield tasks the interesting numbers are tests " +
-  "passed/failed, files changed (did it touch orthogonal code?) and new " +
-  "test functions. All arms run the same model at the same moment on " +
-  "identical fresh copies — the only variable is the skills. " +
-  "Input tokens include re-sent context; the non-cached figure and " +
-  "cached-share separate skill-context cost from real new tokens.";
+const HONEST_NOTE = "Tokens are summed per model request from /session-stats, " +
+  "excluding priming and stats follow-ups; input includes cached reads. " +
+  "Totals are input (uncached + cached) plus output. A dash means verified " +
+  "per-request data was unavailable (including old runs); live tokens are " +
+  "hidden because usage updates describe individual requests, not totals. " +
+  "Compare quality and passing tests alongside token usage; skills can " +
+  "increase context size without improving results.";
 
 function leaf(obj, path) {
   return path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
@@ -485,6 +476,10 @@ function val(m, path) {
   if (path === "__net_chars__")
     return (leaf(m, "diff.chars_added") ?? 0) -
            (leaf(m, "diff.chars_removed") ?? 0);
+  if (path.startsWith("tokens.") && m.tokens?.source !== "session_stats")
+    return null;
+  if (path.startsWith("priming.tokens.") &&
+      m.priming?.tokens?.source !== "session_stats") return null;
   return leaf(m, path);
 }
 
@@ -602,9 +597,9 @@ async function renderResults(run) {
       arms.map(a => {
         const p = mets[a].priming;
         if (!p) return `${a}: —`;
-        const t = p.tokens || {};
-        return `${a}: ${(p.skills_activated || []).join("+") || "neutral"} — ` +
-          `${t.total ?? "?"} tok (in ${t.input ?? "?"}/out ${t.output ?? "?"}), ` +
+        const t = p.tokens?.source === "session_stats" ? p.tokens : {};
+        return `${a}: ${(p.skills_activated || []).join("+") || "none"} — ` +
+          `${t.total ?? "—"} tok (in ${t.input ?? "—"}/out ${t.output ?? "—"}), ` +
           `${fmtMoney(p.cost_usd)}, ${p.seconds ?? "?"}s`;
       }).join(" &nbsp;·&nbsp; ");
   });

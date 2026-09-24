@@ -43,6 +43,7 @@ def config_payload(model: str) -> dict:
     manifest = skills.load_manifest()
     desc = {f"{m['source']}/{m['skill']}": m.get("description", "")
             for m in manifest}
+    desc["local/token-thrifty"] = "Minimize tokens while completing and verifying the task"
     profiles = {}
     for mode, profs in skills.PROFILES.items():
         profiles[mode] = {}

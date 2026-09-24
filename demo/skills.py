@@ -45,37 +45,42 @@ SOURCES = {
                     "skills": ["skills/planning-with-files"]},
 }
 
-# Skills primed (slash-invoked) before the measured turn in EVERY skilled run.
-ALWAYS_ON = ["caveman/caveman", "ponytail/ponytail"]
+# Profile-specific skills primed (slash-invoked) before the measured turn.
+ALWAYS_ON = []
 
-# Skilled arm: /caveman and /ponytail are real slash commands — the ACP
-# server expands them to the SKILL.md content (verified experimentally).
-SKILLED_PRIMING_PROMPTS = ["/caveman", "/ponytail"]
+# Skilled arm: /ponytail is a real slash command — the ACP server expands
+# it to the SKILL.md content (verified experimentally).
+SKILLED_PRIMING_PROMPTS = {"lean": ["/ponytail"], "full": [], "thrifty": []}
 # Baseline is literally no-tooling: no skills installed, no skill nudge,
 # and no priming turns at all.
 BASELINE_PRIMING_PROMPTS: list[str] = []
 
 PROFILES = {
     "brownfield": {
-        "lean": ["karpathy/karpathy-guidelines",
+        "lean": ["ponytail/ponytail", "addyosmani/code-simplification",
+                 "superpowers/verification-before-completion"],
+        "full": ["superpowers/systematic-debugging",
                  "superpowers/verification-before-completion",
-                 "addyosmani/code-simplification",
-                 "addyosmani/test-driven-development"],
-        "full": "__ALL_EXCEPT_ANTHROPIC__",
+                 "superpowers/test-driven-development",
+                 "addyosmani/code-review-and-quality",
+                 "addyosmani/incremental-implementation",
+                 "karpathy/karpathy-guidelines"],
+        "thrifty": ["local/token-thrifty"],
     },
     "greenfield": {
-        "lean": ["karpathy/karpathy-guidelines",
-                 "anthropic/frontend-design", "anthropic/algorithmic-art"],
-        "full": "__ALL__",
+        "lean": ["ponytail/ponytail", "addyosmani/code-simplification",
+                 "anthropic/frontend-design"],
+        "full": ["anthropic/frontend-design", "anthropic/algorithmic-art",
+                 "addyosmani/frontend-ui-engineering",
+                 "superpowers/verification-before-completion",
+                 "addyosmani/code-review-and-quality"],
+        "thrifty": ["local/token-thrifty"],
     },
 }
 
 AGENTS_MD_HEADER = (
-    "Skills are installed in .agents/skills. Before starting, read the SKILL.md "
-    "of every skill relevant to the task and follow them; in particular: "
-    "caveman (terse replies), ponytail (minimal code, YAGNI), "
-    "karpathy-guidelines (think first, surgical changes, verify).\n"
-    "caveman and ponytail are ALWAYS active in this workspace.\n"
+    "Skills are installed in .agents/skills. Read and apply the relevant "
+    "SKILL.md before editing; favor the selected profile's objective.\n"
 )
 
 
@@ -170,7 +175,7 @@ def load_manifest(skills_dir: Path = SKILLS_DIR) -> list[dict]:
 
 def _profile_entries(mode: str, profile: str,
                      skills_dir: Path = SKILLS_DIR) -> list[str]:
-    """Always-on skills first, then profile entries, deduped."""
+    """Profile entries, deduped against any shared skills."""
     spec = PROFILES[mode][profile]
     if spec == "__ALL__":
         rest = [f"{m['source']}/{m['skill']}" for m in load_manifest(skills_dir)]

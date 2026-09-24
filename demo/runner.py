@@ -1,7 +1,7 @@
 """Run orchestration: N parallel ACP arms per run.
 
 ARMS maps arm name -> skill profile (None = no skills). Baseline is always
-present; lean and full both get caveman+ponytail priming.
+present; each skilled arm receives only its selected profile's skills.
 """
 import functools
 import json
@@ -23,7 +23,8 @@ ARM_TIMEOUT = 30 * 60          # per-arm prompt timeout (s)
 FOLLOWUP_TIMEOUT = 120         # /session-stats follow-up
 
 # arm name -> skill profile (None = unskilled baseline)
-ARMS = {"baseline": None, "lean": "lean", "full": "full"}
+ARMS = {"baseline": None, "lean": "lean", "full": "full",
+        "thrifty": "thrifty"}
 
 _RUNS: dict[str, "Run"] = {}
 _LOCK = threading.Lock()
@@ -40,7 +41,7 @@ class ArmState(dict):
                          stop_reason=None, metrics=None, skills_installed=[],
                          profile=profile)
         self.live = {"elapsed": 0.0, "tool_calls": 0, "files_touched": set(),
-                     "tokens": {}, "first_tool_at": None, "first_edit_at": None}
+                     "first_tool_at": None, "first_edit_at": None}
 
 
 class Run:
@@ -137,13 +138,6 @@ def _update_live(arm_state: ArmState, msg: dict):
             for key in ("file_path", "path"):
                 if ri.get(key):
                     live["files_touched"].add(ri[key])
-    elif k == "usage_update":
-        meta = u.get("_meta") or {}
-        live["tokens"] = {
-            "input": meta.get("cognition.ai/inputTokens"),
-            "output": meta.get("cognition.ai/outputTokens"),
-            "cached": meta.get("cognition.ai/cachedReadTokens"),
-        }
 
 
 def _arm_error(e: Exception) -> str:
@@ -188,15 +182,13 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         if ss:
             session_stats = ss
 
-    primed = (skills.SKILLED_PRIMING_PROMPTS if st.get("profile")
-              else skills.BASELINE_PRIMING_PROMPTS)
+    primed = (skills.SKILLED_PRIMING_PROMPTS[st["profile"]]
+              if st.get("profile") else skills.BASELINE_PRIMING_PROMPTS)
     run.data["priming"][arm] = primed
     priming = {"prompts": primed,
-               "tokens": {"input": 0, "output": 0, "cached": 0, "total": 0},
-               "cost_usd": None, "seconds": 0.0,
-               "skills_activated": (["caveman", "ponytail"]
-                                    if st.get("profile") else []),
-               "source": "provider"}
+               "tokens": None, "cost_usd": None, "seconds": 0.0,
+               "skills_activated": [p.lstrip("/") for p in primed],
+               "source": "session_stats"}
     measured_start = measured_iso = None
     wall = 0.0
 
@@ -216,12 +208,6 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         for p in primed:
             r = client.prompt(st["session_id"], p, timeout=FOLLOWUP_TIMEOUT)
             run.emit(arm, {"result": r["raw"]}, phase)
-            u = (r["raw"] or {}).get("usage") or {}
-            for src, dst in (("inputTokens", "input"),
-                             ("outputTokens", "output"),
-                             ("cachedReadTokens", "cached"),
-                             ("totalTokens", "total")):
-                priming["tokens"][dst] += u.get(src) or 0
         priming["seconds"] = round(time.time() - t_prime, 1)
 
         # ---- measured phase ----
@@ -232,8 +218,13 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
         # instruction IS the treatment being measured (agents don't always
         # auto-invoke the skill tool). Baseline gets the bare prompt.
         task_prompt = run.data["prompt"]
-        if st.get("profile"):
+        if st.get("profile") == "thrifty":
+            task_prompt += "\n\nApply /token-thrifty before editing."
+        elif st.get("profile"):
             task_prompt += SKILL_NUDGE
+            task_prompt += (" Favor minimal code without losing correctness."
+                            if st["profile"] == "lean" else
+                            " Prioritize thorough correctness and verification over speed or code size.")
         res = client.prompt(st["session_id"], task_prompt,
                             timeout=timeout)
         wall = time.time() - measured_start
@@ -273,13 +264,16 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
                 "measured_start_iso": measured_iso}), encoding="utf-8")
             # split sessionStats requests into priming vs measured by time
             reqs = (session_stats or {}).get("requests") or []
-            prim_cost = None
-            for r in reqs:
-                ca = r.get("createdAt", "")
-                if measured_iso and ca and ca < measured_iso \
-                        and r.get("tokenCostUsd") is not None:
-                    prim_cost = (prim_cost or 0.0) + r["tokenCostUsd"]
-            priming["cost_usd"] = prim_cost
+            prime_reqs = [r for r in reqs if measured_iso and
+                          r.get("createdAt") and r["createdAt"] < measured_iso]
+            priming["tokens"] = (metrics.tokens_from_requests(prime_reqs)
+                                 if primed else {"input": 0, "input_uncached": 0,
+                                                 "output": 0, "cached_read": 0,
+                                                 "total": 0,
+                                                 "source": "session_stats"})
+            priming["cost_usd"] = sum(r["tokenCostUsd"] for r in prime_reqs
+                                      if r.get("tokenCostUsd") is not None) \
+                if prime_reqs else (0.0 if not primed else None)
             m = metrics.compute(
                 ws, run.data["mode"], events, prompt_result,
                 agent_stopped_stats, session_stats, followup_rid,
@@ -329,10 +323,8 @@ NO_SERVER_HINT = (" Do not start any servers or Docker; "
 # it is honestly part of the task instructions). It slightly raises input
 # tokens by design — see docs/SKILLS.md.
 SKILL_NUDGE = (
-    "\n\nSkills are installed under .agents/skills/ (slash commands like "
-    "/frontend-design, /algorithmic-art, /caveman, /ponytail). Invoke the "
-    "ones relevant to this task BEFORE writing code; they are mandatory "
-    "guidance.")
+    "\n\nSkills are installed under .agents/skills/. Invoke the relevant "
+    "ones before editing and follow their guidance.")
 
 
 def start_run(mode: str, prompt: str, model: str,

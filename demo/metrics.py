@@ -279,6 +279,35 @@ def _split_event(e):
     return e, "measured"
 
 
+def tokens_from_requests(requests: list[dict]) -> dict:
+    totals = {"input": 0, "input_uncached": 0, "output": 0,
+              "cached_read": 0, "total": 0, "source": "unavailable"}
+    seen = set()
+    for request in requests:
+        rid = request.get("requestId")
+        if rid and rid in seen:
+            continue
+        dims = {d.get("uid"): d.get("kind", {}).get("value")
+                for d in request.get("responseDimensions") or []}
+        values = [dims.get(k) for k in ("input_tokens", "output_tokens",
+                                         "cached_input_tokens")]
+        if not all(isinstance(v, (int, float)) and v >= 0 for v in values):
+            return dict.fromkeys(totals, None) | {"source": "unavailable"}
+        seen.add(rid)
+        uncached, output, cached = values
+        # input minus cache hits: the genuinely new context cost
+        totals["input_uncached"] += uncached
+        totals["cached_read"] += cached
+        totals["output"] += output
+        totals["input"] += uncached + cached
+        totals["total"] += uncached + cached + output
+    if requests:
+        totals["source"] = "session_stats"
+    else:
+        return dict.fromkeys(totals, None) | {"source": "unavailable"}
+    return totals
+
+
 def compute(arm_workspace, mode, events, prompt_result=None,
             agent_stopped_stats=None, session_stats=None,
             followup_request_id=None, measured_start_iso=None) -> dict:
@@ -312,18 +341,6 @@ def compute(arm_workspace, mode, events, prompt_result=None,
                 if isinstance(r, dict) and isinstance(r.get("usage"), dict):
                     prompt_result = r
                     break
-    usage = (prompt_result or {}).get("usage") or {}
-    inp = usage.get("inputTokens")
-    m["tokens"] = {
-        "input": inp,
-        # input minus cache hits: the genuinely new context cost
-        "input_uncached": (None if inp is None else max(
-            0, inp - (usage.get("cachedReadTokens") or 0))),
-        "output": usage.get("outputTokens"),
-        "cached_read": usage.get("cachedReadTokens"),
-        "total": usage.get("totalTokens"),
-        "source": "provider",
-    }
 
     # -- agent_stopped / session_stats from events if not given ----------
     stopped = []
@@ -368,16 +385,19 @@ def compute(arm_workspace, mode, events, prompt_result=None,
     excl = followup_request_id
     if excl and excl == (agent_stopped_stats or {}).get("requestId"):
         excl = None
+    measured_reqs = []
     for r in reqs:
         if excl and r.get("requestId") == excl:
             continue
         # only requests belonging to the measured turn
-        if measured_start_iso and r.get("createdAt") \
-                and r["createdAt"] < measured_start_iso:
+        if measured_start_iso and (not r.get("createdAt") or
+                r["createdAt"] < measured_start_iso):
             continue
+        measured_reqs.append(r)
         if r.get("tokenCostUsd") is not None:
             cost = (cost or 0.0) + r["tokenCostUsd"]
     m["cost_usd"] = {"value": cost, "source": "provider"}
+    m["tokens"] = tokens_from_requests(measured_reqs)
 
     # -- from events -----------------------------------------------------
     tool_by_kind: dict[str, int] = {}

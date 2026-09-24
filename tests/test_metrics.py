@@ -188,7 +188,11 @@ class TestComputeFromEvents(unittest.TestCase):
         m = compute_events = metrics.compute(
             Path("."), "greenfield", events,
             session_stats={"requests": [
-                {"requestId": "r1", "tokenCostUsd": 0.01},
+                {"requestId": "r1", "tokenCostUsd": 0.01,
+                 "responseDimensions": [
+                     {"uid": "input_tokens", "kind": {"value": 3}},
+                     {"uid": "cached_input_tokens", "kind": {"value": 5}},
+                     {"uid": "output_tokens", "kind": {"value": 2}}]},
                 {"requestId": "r2", "tokenCostUsd": 0.02}]},
             followup_request_id="r2")
         self.assertEqual(m["tokens"]["total"], 10)
@@ -201,14 +205,32 @@ class TestComputeFromEvents(unittest.TestCase):
         self.assertEqual(m["activity"]["tool_calls_by_kind"], {"edit": 1})
         self.assertEqual(m["_final_message"], "hello world")
 
-    def test_input_uncached_floor(self):
-        """cached > input (provider quirk) floors at 0; no usage -> None."""
-        pr = {"result": {"usage": {"inputTokens": 5, "cachedReadTokens": 9,
-                                   "totalTokens": 5}}}
-        m = metrics.compute(Path("."), "greenfield", [], prompt_result=pr["result"])
-        self.assertEqual(m["tokens"]["input_uncached"], 0)
-        m2 = metrics.compute(Path("."), "greenfield", [])
-        self.assertIsNone(m2["tokens"]["input_uncached"])
+    def test_session_stats_requests_total(self):
+        def request(rid, when, uncached, cached, output):
+            return {"requestId": rid, "createdAt": when,
+                    "responseDimensions": [
+                        {"uid": uid, "kind": {"value": value}}
+                        for uid, value in (("input_tokens", uncached),
+                                           ("cached_input_tokens", cached),
+                                           ("output_tokens", output))]}
+
+        ss = {"requests": [
+            request("prime", "2026-01-01T00:00:00+00:00", 200, 300, 30),
+            request("a", "2026-01-01T00:01:00+00:00", 4, 20, 3),
+            request("a", "2026-01-01T00:01:00+00:00", 4, 20, 3),
+            request("b", "2026-01-01T00:02:00+00:00", 6, 40, 5),
+            request("stats", "2026-01-01T00:03:00+00:00", 100, 100, 10)]}
+        m = metrics.compute(Path("."), "greenfield", [], session_stats=ss,
+                            measured_start_iso="2026-01-01T00:00:30+00:00",
+                            followup_request_id="stats")
+        self.assertEqual(m["tokens"], {
+            "input": 70, "input_uncached": 10, "output": 8,
+            "cached_read": 60, "total": 78, "source": "session_stats"})
+        self.assertIsNone(metrics.compute(Path("."), "greenfield", [],
+                                         prompt_result={"usage": {"totalTokens": 999}}
+                                         )["tokens"]["total"])
+        self.assertIsNone(metrics.tokens_from_requests([
+            {"requestId": "x", "responseDimensions": []}])["total"])
 
     def test_skills_consulted(self):
         base = r"C:\ws\run\skilled"
@@ -283,7 +305,11 @@ class TestComputeFromEvents(unittest.TestCase):
             {"requestId": "p1", "createdAt": "2026-01-01T00:00:01+00:00",
              "tokenCostUsd": 0.05},
             {"requestId": "m1", "createdAt": "2026-01-01T00:01:00+00:00",
-             "tokenCostUsd": 0.10},
+             "tokenCostUsd": 0.10,
+             "responseDimensions": [
+                 {"uid": "input_tokens", "kind": {"value": 300}},
+                 {"uid": "cached_input_tokens", "kind": {"value": 100}},
+                 {"uid": "output_tokens", "kind": {"value": 100}}]}
         ]}
         m = metrics.compute(Path("."), "greenfield", events,
                             session_stats=ss,
