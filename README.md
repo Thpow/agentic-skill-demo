@@ -29,6 +29,8 @@ and writes the integrity manifest `example/CommonCare.manifest.json`.
 **Requirements:** Windows/macOS/Linux, Python ≥ 3.10, git, and the **Devin IDE
 installed and signed in** (the CLI binary ships inside it; the login token is
 read from the IDE's local state DB). Node is optional (frontend dev only).
+Runs default to the **free SWE-2 High model** — no paid-model quota needed
+(see *Models* below).
 
 ## How a run works
 
@@ -41,7 +43,7 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
    arms. Nothing ever writes to `example/`.
 3. The skilled workspace gets `.agents/skills/<name>/` + a generated
    `AGENTS.md`, committed into the `base` tag so they never pollute the diff.
-4. Each arm spawns its own `devin acp --model glm` process
+4. Each arm spawns its own `devin acp --model <model>` process (`swe` by default)
    (`--permission-mode dangerous`, auto-approved), opens a session, and gets
    a **priming phase**: the skilled arms (lean and full) receive `/caveman` + `/ponytail`
    (slash commands the ACP server expands into the skill content); the
@@ -63,6 +65,30 @@ read from the IDE's local state DB). Node is optional (frontend dev only).
 - **Greenfield** — empty workspace; the agent must produce a self-contained
   animated `index.html` (canvas, no external deps). Results show both files
   running side by side in sandboxed iframes, with injected JS-error reporting.
+
+## Models
+
+The default model is `swe`, which resolves to **SWE-2 High** — the free,
+included tier, so runs don't consume paid-model quota. The setup panel has a
+model dropdown populated live from `GET /api/models` (which spawns a
+throwaway `devin acp` session and reads the `configOptions` model list your
+account offers — hundreds of variants, grouped by family). Pick e.g.
+"Claude Opus 5.5 Max" and every arm of that run is spawned with
+`devin acp --model claude-opus-5-5-max`; the resolved model label is shown in
+the results header. The picker is locked while a run is in flight so all
+arms always share one model.
+
+The enumerated list is cached for 5 minutes in-process and on disk at
+`runs/.models-cache.json`; if the live probe fails the UI silently falls
+back to the cache, then to a short static list. Override the default with
+`python run.py --model <value>` (short family names like `opus` or `glm` also
+work — the CLI resolves them to the latest variant).
+
+**Quota recovery:** if a paid model's daily quota is exhausted, the arm
+fails cleanly with the provider's message ("daily usage quota exhausted …
+resets …") in its live column and status strip — the run ends as `error`,
+nothing hangs. Either wait for the stated reset window or switch the picker
+back to a `SWE-*` (free) model and rerun.
 
 ## Metrics glossary
 
@@ -86,8 +112,8 @@ numbers honestly.
 ```
 run.py            entry point (checklist + web server)
 install.py        one-shot installer (venv, deps, skills, manifest)
-demo/             acp_client, auth, devin_cli, skills, workspace, runner,
-                  metrics, difftool, integrity, server, probe, paths
+demo/             acp_client, auth, devin_cli, models, skills, workspace,
+                  runner, metrics, difftool, integrity, server, probe, paths
 web/              vanilla JS UI (no CDN, works offline)
 prompts/          preset prompts (brownfield.json, greenfield.json)
 skills/           vendored skills + MANIFEST.json

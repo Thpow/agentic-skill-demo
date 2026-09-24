@@ -79,8 +79,12 @@ cached-input tokens.
   lines/chars changed, message words, and the size of `index.html`.
 * On brownfield tasks the interesting numbers are `tests passed/failed`,
   `files changed` (did it touch orthogonal code?) and `new test functions`.
-* Both arms run the same model (`glm`) at the same moment against identical
-  fresh copies of the target, so the only variable is the skills.
+* The **model affects the absolute numbers**: a bigger model burns more
+  tokens and writes different code, so token/diff counts are only comparable
+  within one model. All arms of a run share a single model (enforced — the
+  picker locks while a run is in flight and every arm spawns with the same
+  `--model`), and for fairness you should keep the same model across runs
+  you compare. The default `swe` resolves to the free SWE-2 High tier.
 * Global skills in `%APPDATA%\devin\skills`, `~/.agents/skills`,
   `~/.config/devin/skills` leak into **both** arms. The UI warns when any are
   present; remove them for a clean comparison.

@@ -55,6 +55,7 @@ async function init() {
   renderPresets();
   renderArmPicker();
   renderFairness(cfg);
+  loadModels();
   loadRunList();
   $("run-btn").onclick = startRun;
   $("copy-summary").onclick = copySummary;
@@ -88,6 +89,63 @@ function setPill(id, ok, label) {
   const el = $(id);
   el.textContent = label + (ok ? " ✓" : " ✗");
   el.classList.add(ok ? "ok" : "bad");
+}
+
+/* ---------------- model picker ---------------- */
+const isFreeModel = (m) => /^swe/i.test(m.value || "") || /^swe/i.test(m.name || "");
+// family = name minus trailing tier/version tokens ("Claude Opus 5.5 Max
+// Fast" -> "Claude Opus 5.5", "SWE-2 High" -> "SWE-2", "GPT-5.4 No Thinking"
+// -> "GPT-5.4"); Fusion combos all group together.
+const TIER_WORD = /^(high|low|medium|max|mini|xhigh|x-high|pro|plus|flash|fast|latest|turbo|none|minimal|thinking|priority|no|ultra|1m)$/i;
+function modelFamily(m) {
+  if (/^fusion/i.test(m.value || "") || /^fusion/i.test(m.name || ""))
+    return "Fusion (model + SWE sidekick)";
+  const w = String(m.name || m.value || "").trim().split(/\s+/);
+  while (w.length > 1 &&
+         (TIER_WORD.test(w[w.length - 1]) || /^v?\d[\d.]*$/.test(w[w.length - 1])))
+    w.pop();
+  return w.join(" ") || (m.name || m.value);
+}
+
+async function loadModels() {
+  const sel = $("model-select");
+  let data = null;
+  try { data = await (await fetch("/api/models")).json(); } catch (e) {}
+  const list = (data && data.models && data.models.length ? data.models
+    : [{ value: "swe", name: "SWE (latest)" }]);
+  const want = (data && data.currentValue) || (data && data.default) || "swe";
+  const groups = {};
+  for (const m of list) (groups[modelFamily(m)] ||= []).push(m);
+  // free (SWE) families first, then alphabetical
+  const fams = Object.keys(groups).sort((a, b) =>
+    (groups[b].some(isFreeModel) - groups[a].some(isFreeModel)) ||
+    a.localeCompare(b));
+  sel.innerHTML = "";
+  for (const fam of fams) {
+    const g = document.createElement("optgroup");
+    g.label = fam;
+    for (const m of groups[fam]) {
+      const o = document.createElement("option");
+      o.value = m.value;
+      o.textContent = m.name + (isFreeModel(m) ? "  · free" : "");
+      if (m.value === want) o.selected = true;
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  }
+  if (!sel.value) sel.selectedIndex = 0;
+  if (data && data.source !== "live")
+    sel.title = "model list source: " + data.source;
+  sel.onchange = updateFreeBadge;
+  updateFreeBadge();
+}
+
+function updateFreeBadge() {
+  const sel = $("model-select");
+  const v = sel.value || "";
+  $("model-free").classList.toggle("hidden", !/^swe/i.test(v));
+  const name = sel.selectedOptions[0]?.textContent?.replace(/\s+· free$/, "");
+  if (name) $("model-badge").textContent = "model: " + name;
 }
 
 function bindToggles() {
@@ -163,15 +221,19 @@ async function startRun() {
   if (!arms.includes("baseline") || arms.length < 2)
     return alert("Need baseline plus at least one other arm.");
   $("run-btn").disabled = true;
+  $("model-select").disabled = true;
   resetUI();
   let res = await fetch("/api/runs", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: state.mode, arms, prompt })
+    body: JSON.stringify({ mode: state.mode, arms, prompt,
+      model: $("model-select").value })
   }).then(async r => ({ code: r.status, body: await r.json() }));
   if (res.body.error) {
     alert((res.code === 409 ? "Integrity check failed\n\n" : "") +
       res.body.error);
-    $("run-btn").disabled = false; return;
+    $("run-btn").disabled = false;
+    $("model-select").disabled = false;
+    return;
   }
   attachRun(res.body.id, true);
 }
@@ -231,6 +293,7 @@ async function pollRun(id) {
   }
   if (run.status === "done" || run.status === "error") {
     $("run-btn").disabled = false;
+    $("model-select").disabled = false;
     renderResults(run);
     loadRunList();
   } else {
@@ -329,6 +392,15 @@ function renderStatus(arm, st) {
       `${m.wall_seconds ?? "?"}s · ${m.tokens?.total ?? "?"} total tok · ` +
       `$${fmt(m.cost_usd?.value)} · ` +
       `${m.diff?.files_changed ?? "?"} files changed`;
+    if (st.status === "error" && st.error) {
+      const tx = $("tx-" + arm);
+      if (tx && !tx.querySelector(".arm-error")) {
+        const d = document.createElement("div");
+        d.className = "arm-error";
+        d.textContent = "⚠ " + st.error;
+        tx.appendChild(d);
+      }
+    }
   }
 }
 
@@ -463,8 +535,12 @@ async function renderResults(run) {
   for (const a of arms) mets[a] = run.arms[a].metrics || {};
 
   trySection("results", () => {   // run meta
-    const model = arms.map(a => mets[a].agent?.model_label)
-      .find(Boolean) || run.model;
+    const labels = arms.map(a => mets[a].agent?.model_label);
+    const uniq = [...new Set(labels.filter(Boolean))];
+    const model = uniq.length > 1 ?
+      arms.map(a => `${a}=${mets[a].agent?.model_label || run.model}`)
+        .join(", ") :
+      uniq[0] || run.model;
     const prof = arms.map(a => `${a}${run.arms[a].profile ?
       "=" + run.arms[a].profile : ""}`).join(", ");
     $("run-meta").innerHTML =

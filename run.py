@@ -1,6 +1,6 @@
 """Agentic Skill Demo — entry point.
 
-Usage: python run.py [--port 8787] [--model glm] [--no-browser]
+Usage: python run.py [--port 8787] [--model swe] [--no-browser]
 """
 import argparse
 import sys
@@ -35,7 +35,7 @@ def checklist() -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
-    ap.add_argument("--model", default="glm")
+    ap.add_argument("--model", default="swe")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 

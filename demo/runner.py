@@ -6,6 +6,7 @@ present; lean and full both get caveman+ponytail priming.
 import functools
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import integrity, metrics, skills, workspace
-from .acp_client import AcpClient
+from .acp_client import AcpClient, AcpRateLimitError
 from .auth import extract_api_key
 from .devin_cli import find_devin_exe
 from .paths import RUNS_DIR
@@ -127,6 +128,20 @@ def _update_live(arm_state: ArmState, msg: dict):
         }
 
 
+def _arm_error(e: Exception) -> str:
+    """Short, human-readable arm error (quota messages parsed out of the
+    JSON-RPC error blob rather than shown raw)."""
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    if isinstance(e, AcpRateLimitError):
+        m = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', str(e))
+        if m:
+            msg = m.group(1).replace('\\"', '"').replace("\\n", " ")
+            return f"rate limit / quota: {msg}"
+        return f"rate limit / quota: {e}"
+    return f"{type(e).__name__}: {e}"
+
+
 def _run_arm(run: Run, arm: str, api_key: str, exe: str,
              timeout: int = ARM_TIMEOUT):
     st = run.data["arms"][arm]
@@ -219,8 +234,7 @@ def _run_arm(run: Run, arm: str, api_key: str, exe: str,
                 st.setdefault("warnings", []).append(f"session-stats: {e}")
     except Exception as e:
         st["status"] = "error"
-        st["error"] = ("timeout" if isinstance(e, TimeoutError)
-                       else f"{type(e).__name__}: {e}")
+        st["error"] = _arm_error(e)
     finally:
         try:
             client.stop()

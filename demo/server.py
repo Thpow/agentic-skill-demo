@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import auth, devin_cli, difftool, integrity, metrics, runner, skills
+from . import auth, devin_cli, difftool, integrity, metrics, models, runner, skills
 from .paths import PROMPTS_DIR, ROOT, RUNS_DIR, VENV_DIR
 
 WEB_DIR = ROOT / "web"
@@ -73,7 +73,7 @@ def config_payload(model: str) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "SkillDemo/0.1"
-    model = "glm"
+    model = "swe"
 
     # -- helpers ---------------------------------------------------------
     def _json(self, obj, code=200):
@@ -138,6 +138,16 @@ class Handler(BaseHTTPRequestHandler):
             self._file(self._safe(WEB_DIR, path[len("/web/"):]))
         elif path == "/api/config":
             self._json(config_payload(self.model))
+        elif path == "/api/models":
+            try:
+                exe = devin_cli.find_devin_exe()
+            except FileNotFoundError:
+                exe = None
+            try:
+                key = auth.extract_api_key()
+            except Exception:
+                key = None
+            self._json(models.list_models(exe, key))
         elif path == "/api/runs":
             self._json(runner.list_runs())
         elif path.startswith("/api/runs/"):
@@ -301,6 +311,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port: int, model: str):
     Handler.model = model
+    try:  # warm the model-list cache so /api/models is fast on first hit
+        models.warm(devin_cli.find_devin_exe(), auth.extract_api_key())
+    except Exception:
+        pass
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"Serving on http://127.0.0.1:{port}")
     httpd.serve_forever()
